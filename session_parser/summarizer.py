@@ -1,4 +1,3 @@
-import json
 from collections import Counter
 
 
@@ -114,6 +113,7 @@ class CodexVSCodeSummarizer(Summarizer):
         cwd = None
         token_history = self.token_usage_history(events)
         token_totals = token_history[-1]["totals"] if token_history else {}
+        token_types = dict.fromkeys(key for sample in token_history for key in sample["totals"])
         context_window = None
         reasoning_steps = 0
         turns = Counter()
@@ -173,7 +173,8 @@ class CodexVSCodeSummarizer(Summarizer):
             f"Tokens: {token_counts or 'unavailable'}",
             f"Latest context window: {context_window if context_window is not None else 'unavailable'}",
             f"Token usage history ({len(token_history)} snapshots):",
-            *(json.dumps(snapshot) for snapshot in token_history),
+            *(f"{key}: {[sample['totals'].get(key) for sample in token_history]}"
+              for key in token_types),
             f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'}): {tools_used}",
             f"Recorded shell commands ({len(commands)}):",
             *commands,

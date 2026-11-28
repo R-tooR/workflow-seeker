@@ -80,6 +80,7 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
     assert history[-1]["sources"] == ["token_usage_record", "token_count"]
     assert history[-1]["contextWindow"] == 1000
     assert "Token usage history (2 snapshots):" in summary
+    assert "total_tokens: [7, 12]" in summary
     assert "Workspace: /workspace" in summary
     assert "Models: example-model" in summary
     assert "Tokens: total: 12" in summary
