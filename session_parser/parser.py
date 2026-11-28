@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from session_parser.path_resolver import CodexVSCodePathResolver, KiroV3PathResolver
@@ -158,6 +159,37 @@ class KiroV3CliParser(Parser):
         return events
 
 
+_JS_STRING = r"""(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)"""
+_CODE_MODE_CALL = re.compile(
+    r"\btools\s*\.\s*(?:"
+    r"exec_command\s*\(\s*\{\s*(?:cmd|'cmd'|\"cmd\")\s*:\s*"
+    rf"(?P<command>{_JS_STRING})\s*(?=[,}}])"
+    r"|apply_patch\s*\(\s*"
+    rf"(?P<patch>{_JS_STRING})\s*(?=[,)])"
+    rf")|//[^\r\n]*|/\*[\s\S]*?\*/|{_JS_STRING}"
+)
+_JS_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|\r\n|[\s\S])")
+_JS_ESCAPE_VALUES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f",
+                     "v": "\v", "0": "\0", "\r": "", "\n": "", "\r\n": ""}
+
+
+def _js_literal_value(literal):
+    """Decode a static JavaScript string without evaluating tool code."""
+    body = literal[1:-1]
+    if literal[0] == "`" and any(
+        match.group(1) for match in re.finditer(r"\\[\s\S]|([$]\{)", body)
+    ):
+        return None
+
+    def decode_escape(match):
+        escape = match.group(1)
+        if len(escape) > 1 and escape[0] in "xu":
+            return chr(int(escape[1:], 16))
+        return _JS_ESCAPE_VALUES.get(escape, escape)
+
+    return _JS_ESCAPE.sub(decode_escape, body)
+
+
 class CodexVSCodeParser(Parser):
     def __init__(self, session_id, full_session_path=None):
         super().__init__(session_id)
@@ -198,7 +230,12 @@ class CodexVSCodeParser(Parser):
         if record_type == "turn_context":
             return {"type": "turn_context", "model": payload.get("model")}
         if record_type == "token_usage_record" and isinstance(payload.get("thread_token_usage"), dict):
-            return {"type": "token_usage", "totals": payload["thread_token_usage"]}
+            return {
+                "type": "token_usage",
+                "source": "token_usage_record",
+                "totals": payload["thread_token_usage"],
+                "lastUsage": payload.get("usage"),
+            }
 
     def _parse_response_item(self, payload):
         item_type = payload.get("type")
@@ -226,6 +263,10 @@ class CodexVSCodeParser(Parser):
             }
             if isinstance(payload.get("input"), str):
                 event["input"] = payload["input"]
+                if event["toolName"] == "exec":
+                    event["toolCalls"] = self._parse_code_mode_calls(event["input"])
+                elif event["toolName"] == "apply_patch":
+                    event["patch"] = event.pop("input")
             return event
         if item_type in ("function_call_output", "custom_tool_call_output") and payload.get("call_id"):
             return {
@@ -234,13 +275,28 @@ class CodexVSCodeParser(Parser):
                 "content": substr_and_length(payload.get("output")),
             }
 
+    def _parse_code_mode_calls(self, source):
+        calls = []
+        for match in _CODE_MODE_CALL.finditer(source):
+            if match["command"] is not None:
+                command = _js_literal_value(match["command"])
+                if command is not None:
+                    calls.append({"toolName": "exec_command", "command": command})
+            elif match["patch"] is not None:
+                patch = _js_literal_value(match["patch"])
+                if patch is not None:
+                    calls.append({"toolName": "apply_patch", "patch": patch})
+        return calls
+
     def _parse_event(self, payload):
         event_type = payload.get("type")
         if event_type == "token_count" and isinstance(payload.get("info"), dict):
             info = payload["info"]
             return {
                 "type": "token_usage",
+                "source": "token_count",
                 "totals": info.get("total_token_usage"),
+                "lastUsage": info.get("last_token_usage"),
                 "contextWindow": info.get("model_context_window"),
             }
         if event_type == "task_started":

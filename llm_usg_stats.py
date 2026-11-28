@@ -30,6 +30,13 @@ else:
 
 if args.verbose:
     for event in events:
+        if args.tool == "codex-vscode" and event["type"] == "tool_call":
+            event = {key: value for key, value in event.items() if key not in ("input", "patch")}
+            if "toolCalls" in event:
+                event["toolCalls"] = [
+                    {key: value for key, value in call.items() if key != "patch"}
+                    for call in event["toolCalls"]
+                ]
         print(json.dumps(event))
 
 if args.show_summary:

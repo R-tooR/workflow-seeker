@@ -1,3 +1,4 @@
+import json
 from collections import Counter
 
 
@@ -67,6 +68,43 @@ Context usage: {[round(l, 2) for l in context_usg]}
 
 
 class CodexVSCodeSummarizer(Summarizer):
+    def token_usage_history(self, events):
+        """Return chronological token snapshots with the recorded context window."""
+        history = []
+        context_window = None
+        model = None
+        for event in events:
+            if event.get("contextWindow") is not None:
+                context_window = event["contextWindow"]
+            if event["type"] == "turn_context":
+                model = event.get("model") or model
+            if event["type"] != "token_usage" or not event.get("totals"):
+                continue
+
+            source = event.get("source")
+            last_usage = event.get("lastUsage")
+            previous = history[-1] if history else None
+            if (
+                previous and source and source not in previous["sources"]
+                and event["totals"] == previous["totals"]
+                and model == previous["model"]
+                and (not last_usage or not previous["lastUsage"] or last_usage == previous["lastUsage"])
+            ):
+                previous["sources"].append(source)
+                previous["lastUsage"] = previous["lastUsage"] or last_usage
+                previous["contextWindow"] = context_window
+                continue
+
+            history.append({
+                "timestamp": event.get("timestamp"),
+                "model": model,
+                "contextWindow": context_window,
+                "totals": event["totals"],
+                "lastUsage": last_usage,
+                "sources": [source] if source else [],
+            })
+        return history
+
     def summarize_events(self, events):
         tools_used = Counter()
         commands = []
@@ -74,7 +112,8 @@ class CodexVSCodeSummarizer(Summarizer):
         files_changed = set()
         models = []
         cwd = None
-        token_totals = {}
+        token_history = self.token_usage_history(events)
+        token_totals = token_history[-1]["totals"] if token_history else {}
         context_window = None
         reasoning_steps = 0
         turns = Counter()
@@ -92,9 +131,6 @@ class CodexVSCodeSummarizer(Summarizer):
                     models.append(model)
             elif event_type == "reasoning":
                 reasoning_steps += 1
-            elif event_type == "token_usage" and event.get("totals"):
-                # Both Codex record formats report cumulative session usage.
-                token_totals = event["totals"]
             elif event_type == "turn_end":
                 turns[event["status"]] += 1
                 if event.get("durationMs") is not None:
@@ -108,8 +144,10 @@ class CodexVSCodeSummarizer(Summarizer):
                 command = args.get("cmd") or args.get("command")
                 if name in ("exec_command", "shell_command", "shell") and isinstance(command, str):
                     commands.append(command)
-                elif name == "exec" and "input" in event:
-                    commands.append(event["input"])
+                commands.extend(
+                    call["command"] for call in event.get("toolCalls", ())
+                    if call["toolName"] == "exec_command"
+                )
                 if name == "read_file" and isinstance(args.get("path"), str):
                     files_read.append(args["path"])
 
@@ -134,8 +172,10 @@ class CodexVSCodeSummarizer(Summarizer):
             f"Reasoning records: {reasoning_steps}",
             f"Tokens: {token_counts or 'unavailable'}",
             f"Latest context window: {context_window if context_window is not None else 'unavailable'}",
+            f"Token usage history ({len(token_history)} snapshots):",
+            *(json.dumps(snapshot) for snapshot in token_history),
             f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'}): {tools_used}",
-            f"Recorded shell commands and exec inputs ({len(commands)}):",
+            f"Recorded shell commands ({len(commands)}):",
             *commands,
             f"Explicit file reads ({len(files_read)}):",
             *files_read,

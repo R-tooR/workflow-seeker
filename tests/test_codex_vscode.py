@@ -1,4 +1,7 @@
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -38,7 +41,9 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
         ("response_item", {"type": "function_call", "name": "exec_command",
                            "arguments": json.dumps({"cmd": "pwd"})}),
         ("event_msg", {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 7}, "model_context_window": 1000,
+            "total_token_usage": {"total_tokens": 7},
+            "last_token_usage": {"input_tokens": 6, "total_tokens": 7},
+            "model_context_window": 1000,
         }}),
         ("event_msg", {"type": "task_complete", "duration_ms": 20}),
         ("event_msg", {"type": "turn_aborted", "duration_ms": 5}),
@@ -49,8 +54,13 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
                        "changes": {"/workspace/file.py": {}}}),
         ("event_msg", {"type": "patch_apply_end", "status": "failed", "success": False,
                        "changes": {"/workspace/failed.py": {}}}),
-        ("token_usage_record", {"usage": {"total_tokens": 5},
+        ("token_usage_record", {"usage": {"input_tokens": 4, "total_tokens": 5},
                                 "thread_token_usage": {"total_tokens": 12}}),
+        ("event_msg", {"type": "token_count", "info": {
+            "total_token_usage": {"total_tokens": 12},
+            "last_token_usage": {"input_tokens": 4, "total_tokens": 5},
+            "model_context_window": 1000,
+        }}),
         ("event_msg", {"type": "token_count", "info": None}),
     ]
     rollout = tmp_path / ROLLOUT
@@ -61,8 +71,15 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
     )
 
     events = CodexVSCodeParser(SESSION_ID, full_session_path=rollout).parse()
-    summary = CodexVSCodeSummarizer().summarize_events(events)
+    summarizer = CodexVSCodeSummarizer()
+    summary = summarizer.summarize_events(events)
+    history = summarizer.token_usage_history(events)
 
+    assert [sample["totals"]["total_tokens"] for sample in history] == [7, 12]
+    assert [sample["lastUsage"]["input_tokens"] for sample in history] == [6, 4]
+    assert history[-1]["sources"] == ["token_usage_record", "token_count"]
+    assert history[-1]["contextWindow"] == 1000
+    assert "Token usage history (2 snapshots):" in summary
     assert "Workspace: /workspace" in summary
     assert "Models: example-model" in summary
     assert "Tokens: total: 12" in summary
@@ -71,6 +88,38 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
     assert "Turns: 1 completed, 1 aborted" in summary
     assert "Turn time: 25 ms across 2 recorded turns" in summary
     assert "Recorded tool calls: 2 (exec (1), exec_command (1))" in summary
-    assert "Recorded shell commands and exec inputs (2):\n" + exec_input + "\npwd" in summary
+    assert "Recorded shell commands (2):\npwd\nls\npwd" in summary
     assert "Files changed (1):\n/workspace/file.py" in summary
     assert "/workspace/failed.py" not in summary
+
+
+def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
+    patch = "*** Begin Patch\n*** Add File: sample.txt\n+example patch content\n*** End Patch"
+    source = (
+        '// tools.exec_command({cmd: "comment"})\n'
+        'const example = \'tools.exec_command({cmd: "example"})\';\n'
+        'await tools.exec_command({cmd: "pwd\\nls", workdir: "/workspace"});\n'
+        f"await tools.apply_patch({json.dumps(patch)});\n"
+        "await tools.exec_command({cmd: `printf 'escaped\\` backtick'`});\n"
+    )
+    rollout = tmp_path / ROLLOUT
+    rollout.write_text(json.dumps({
+        "type": "response_item",
+        "payload": {"type": "custom_tool_call", "name": "exec", "input": source},
+    }), encoding="utf-8")
+    event, = CodexVSCodeParser(SESSION_ID, full_session_path=rollout).parse()
+    assert event["toolCalls"] == [
+        {"toolName": "exec_command", "command": "pwd\nls"},
+        {"toolName": "apply_patch", "patch": patch},
+        {"toolName": "exec_command", "command": "printf 'escaped` backtick'"},
+    ]
+
+    cli = Path(__file__).resolve().parents[1] / "llm_usg_stats.py"
+    result = subprocess.run(
+        [sys.executable, str(cli), "-t", "codex-vscode", "-v", "-s", str(rollout)],
+        capture_output=True, text=True, check=True,
+    )
+    verbose_event = json.loads(result.stdout.splitlines()[1])
+    assert verbose_event["toolCalls"][1] == {"toolName": "apply_patch"}
+    assert "example patch content" not in result.stdout
+    assert "Recorded shell commands (2):\npwd\nls" in result.stdout
