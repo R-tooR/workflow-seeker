@@ -1,0 +1,64 @@
+class Summarizer:
+    def __init__(self):
+        pass
+
+    def summarize_events(self, events):
+        raise NotImplementedError("abstract method")
+
+"""
+Basis of evaluation, that skill was loaded.
+{"id":"toolu_bdrk_01ChAqCW7PLTFsEbxFShRwqc-call","timestamp":"2026-09-08T13:50:50.702Z","payload":{"type":"tool_call","toolCallId":"toolu_bdrk_01ChAqCW7PLTFsEbxFShRwqc","toolName":"disclose_context","args":{"name":"pinot-new-table"},"status":"completed","kind":"other","executionId":"18cb31a5-2de8-479d-a958-8c0af3bed9fc","actionType":"disclose_context","title":"Loaded skill: pinot-new-table","_meta":{"kiro":{"agentMode":"vibe","toolOrigin":"acp","toolId":"disclose_context","disclosedContext":{"type":"skill","displayName":"pinot-new-table","uri":"file:///Users/abugaj/IdeaProjects/data-k8s-apps/.kiro/skills/pinot-new-table/SKILL.md"}}}}}
+
+To get cwd: get session.json in the directory: session.json (the canonical metadata file) — workspacePaths and rootPaths both list /Users/abugaj/IdeaProjects/data-k8s-apps.
+
+Flow analysis: adding a number to tool, bash, read, write, reasoning, timeElapsed for each (?)
+"""
+
+class KiroV3Summarizer(Summarizer):
+    def summarize_events(self, events):
+        tools_used = []
+        bash_used = []
+        files_read = []
+        files_written = []
+        reasoning_steps_no = 0
+        context_usg = []
+        credits_used = []
+        time_elapsed = []
+
+
+        assert type(events) == list
+        for event in events:
+            assert type(event) == dict
+            if event["type"] == "tool_call":
+                if event["toolName"] == "execute_bash":
+                    bash_used.append(event["args"]["command"])
+                if event["toolName"] == "read_file":
+                    files_read.append(event["args"]["path"])
+                if event["toolName"] == "fs_write" or event["toolName"] == "str_replace":
+                    files_written.append(event["args"]["path"])
+            if event["type"] == "assistant" and event["operationType"] == "Reasoning":
+                reasoning_steps_no += 1
+            if event["type"] == "session_metadata" and event["key"] == "contextUsage":
+                context_usg.append(event["value"]["usagePercentage"])
+            if event["type"] == "usage_summary":
+                for execution in event["promptTurnSummaries"]:
+                    credits_used.append(execution["usage"])
+                    tools_used.extend(execution["usedTools"])
+                time_elapsed.append(event["elapsedTime"])
+
+        return (f"""
+Bash cmds:
+{chr(10).join("$ " + cmd for cmd in bash_used)}
+
+Files read:
+{chr(10).join(files_read)}
+
+Files written/modified:
+{chr(10).join(files_written)}
+
+Time elapsed: {sum(time_elapsed)} ms, Credits: {sum(credits_used)}, Reasoning steps: {reasoning_steps_no}
+Unique tools used: {set(tools_used)}, Total tools used: {len(tools_used)}
+Total bash calls: {len(bash_used)}, Total files read: {len(files_read)}, Total files written/modified: {len(set(files_written))}
+Context usage: {[round(l, 2) for l in context_usg]}
+        """)
+

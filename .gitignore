@@ -1,0 +1,23 @@
+# Python bytecode and local test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local virtual environments and environment variables
+/.venv/
+/venv/
+/.env
+/.env.*
+!/.env.example
+
+# Local credentials and Codex session data
+/.aws/
+/.codex/auth.json
+/.codex/sessions/
+/.codex/archived_sessions/
+
+# Original archive used to unpack the project
+/narzedzie do ewaluacji ai .zip
