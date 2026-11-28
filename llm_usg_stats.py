@@ -1,31 +1,37 @@
 import argparse
 import json
 
-from session_parser.summarizer import KiroV3Summarizer
+from session_parser.parser import CodexVSCodeParser, KiroV3CliParser
+from session_parser.summarizer import CodexVSCodeSummarizer, KiroV3Summarizer
 
 parser = argparse.ArgumentParser(
                     prog='LLM Usage Statistics',
                     description='Gathers useful insights about LLM session, its reasoning steps and how it converged to the solution.',
                     epilog='')
 
-parser.add_argument('session_id')           # positional argument
-parser.add_argument('-s', '--show-summary', help="Shows summary, such as tools used, files read/written, context window and credits used", action=argparse.BooleanOptionalAction)      # option that takes a value
-parser.add_argument('-v', '--verbose', help="Shows full event log", action=argparse.BooleanOptionalAction)      # option that takes a value
-parser.add_argument('-t', '--tool', help="LLM tool used. One of [kiro-cli]", default="kiro-cli")      # option that takes a value
+parser.add_argument('session_id', help="Session ID or, for Codex, the path to a rollout .jsonl file")
+parser.add_argument('-s', '--show-summary', help="Shows tool activity, timing, and usage metrics", action=argparse.BooleanOptionalAction)
+parser.add_argument('-v', '--verbose', help="Shows parsed events", action=argparse.BooleanOptionalAction)
+parser.add_argument('-t', '--tool', choices=("kiro-cli", "codex-vscode"), default="kiro-cli")
 
 args = parser.parse_args()
 print(args.session_id, args.tool)
 
 if args.tool == "kiro-cli":
-    from session_parser import parser
-    kiro_parser = parser.KiroV3CliParser(session_id=args.session_id)
+    events = KiroV3CliParser(session_id=args.session_id).parse()
+    summarizer = KiroV3Summarizer()
+else:
+    session_file = args.session_id if args.session_id.endswith(".jsonl") else None
+    try:
+        events = CodexVSCodeParser(args.session_id, full_session_path=session_file).parse()
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    summarizer = CodexVSCodeSummarizer()
 
-    events = kiro_parser.parse()
-    if args.verbose:
-        for event in events:
-            print(json.dumps(event))
+if args.verbose:
+    for event in events:
+        print(json.dumps(event))
 
 if args.show_summary:
-    summ = KiroV3Summarizer()
     print("===== SUMMARY =====")
-    print(summ.summarize_events(events=events))
+    print(summarizer.summarize_events(events=events))

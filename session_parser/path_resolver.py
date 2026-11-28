@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+from uuid import UUID
 
 class PathResolver:
     def __init__(self, session_id, home=Path.home()):
@@ -46,3 +47,24 @@ class KiroV3PathResolver(PathResolver):
 
 
         return FileNotFoundError(f"{self.session_id}.jsonl not found")
+
+
+class CodexVSCodePathResolver(PathResolver):
+    def __init__(self, session_id, home=None):
+        super().__init__(session_id, Path(home) if home is not None else Path.home())
+        codex_home = os.environ.get("CODEX_HOME") if home is None else None
+        self.codex_home = Path(codex_home).expanduser() if codex_home else self.home / ".codex"
+
+    def resolve_session_path(self):
+        try:
+            session_id = str(UUID(self.session_id))
+        except ValueError as exc:
+            raise ValueError(f"Invalid Codex session ID: {self.session_id!r}") from exc
+
+        pattern = f"rollout-*-{session_id}.jsonl"
+        for directory in ("sessions", "archived_sessions"):
+            matches = sorted((self.codex_home / directory).rglob(pattern), reverse=True)
+            for path in matches:
+                if path.is_file():
+                    return path
+        raise FileNotFoundError(f"Codex session {session_id} not found under {self.codex_home}")

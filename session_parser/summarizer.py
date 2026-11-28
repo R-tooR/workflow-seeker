@@ -1,3 +1,6 @@
+from collections import Counter
+
+
 class Summarizer:
     def __init__(self):
         pass
@@ -61,4 +64,80 @@ Unique tools used: {set(tools_used)}, Total tools used: {len(tools_used)}
 Total bash calls: {len(bash_used)}, Total files read: {len(files_read)}, Total files written/modified: {len(set(files_written))}
 Context usage: {[round(l, 2) for l in context_usg]}
         """)
+
+
+class CodexVSCodeSummarizer(Summarizer):
+    def summarize_events(self, events):
+        tools_used = Counter()
+        commands = []
+        files_read = []
+        files_changed = set()
+        models = []
+        cwd = None
+        token_totals = {}
+        context_window = None
+        reasoning_steps = 0
+        turns = Counter()
+        durations = []
+
+        for event in events:
+            event_type = event["type"]
+            if event.get("contextWindow") is not None:
+                context_window = event["contextWindow"]
+            if event_type == "session_metadata":
+                cwd = event.get("cwd") or cwd
+            elif event_type == "turn_context":
+                model = event.get("model")
+                if model and model not in models:
+                    models.append(model)
+            elif event_type == "reasoning":
+                reasoning_steps += 1
+            elif event_type == "token_usage" and event.get("totals"):
+                # Both Codex record formats report cumulative session usage.
+                token_totals = event["totals"]
+            elif event_type == "turn_end":
+                turns[event["status"]] += 1
+                if event.get("durationMs") is not None:
+                    durations.append(event["durationMs"])
+            elif event_type == "file_change":
+                files_changed.update(event["paths"])
+            elif event_type == "tool_call":
+                name = event["toolName"]
+                tools_used[name] += 1
+                args = event["args"]
+                command = args.get("cmd") or args.get("command")
+                if name in ("exec_command", "shell_command", "shell") and isinstance(command, str):
+                    commands.append(command)
+                if name == "read_file" and isinstance(args.get("path"), str):
+                    files_read.append(args["path"])
+
+        tool_counts = ", ".join(f"{name} ({count})" for name, count in sorted(tools_used.items()))
+        token_counts = ", ".join(
+            f"{label}: {token_totals[key]}" for key, label in (
+                ("total_tokens", "total"),
+                ("input_tokens", "input"),
+                ("cached_input_tokens", "cached input"),
+                ("cache_write_input_tokens", "cache write input"),
+                ("output_tokens", "output"),
+                ("reasoning_output_tokens", "reasoning output"),
+            ) if key in token_totals
+        )
+        elapsed = f"{sum(durations)} ms across {len(durations)} recorded turns" if durations else "unavailable"
+
+        return "\n".join([
+            f"Workspace: {cwd or 'unavailable'}",
+            f"Models: {', '.join(models) or 'unavailable'}",
+            f"Turns: {turns['completed']} completed, {turns['aborted']} aborted",
+            f"Turn time: {elapsed}",
+            f"Reasoning records: {reasoning_steps}",
+            f"Tokens: {token_counts or 'unavailable'}",
+            f"Latest context window: {context_window if context_window is not None else 'unavailable'}",
+            f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'})",
+            f"Recorded shell commands ({len(commands)}):",
+            *(f"$ {command}" for command in commands),
+            f"Explicit file reads ({len(files_read)}):",
+            *files_read,
+            f"Files changed ({len(files_changed)}):",
+            *sorted(files_changed),
+        ])
 

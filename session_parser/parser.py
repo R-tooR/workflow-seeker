@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from session_parser.path_resolver import KiroV3PathResolver
+from session_parser.path_resolver import CodexVSCodePathResolver, KiroV3PathResolver
 
 def substr_and_length(string, substr_size=30):
     if type(string) is not str:
@@ -156,3 +156,107 @@ class KiroV3CliParser(Parser):
                     )
 
         return events
+
+
+class CodexVSCodeParser(Parser):
+    def __init__(self, session_id, full_session_path=None):
+        super().__init__(session_id)
+        self.session_details = (
+            Path(full_session_path).expanduser() if full_session_path is not None
+            else CodexVSCodePathResolver(session_id).resolve_session_path()
+        )
+
+    def parse(self):
+        """Read a rollout in order, skipping incomplete JSONL records."""
+        events = []
+        with self.session_details.open(encoding="utf-8") as details:
+            for line in details:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
+                    continue
+                event = self._parse_record(record["payload"], record.get("type"))
+                if event is not None:
+                    event["timestamp"] = record.get("timestamp")
+                    events.append(event)
+        return events
+
+    def _parse_record(self, payload, record_type):
+        if record_type == "response_item":
+            return self._parse_response_item(payload)
+        if record_type == "event_msg":
+            return self._parse_event(payload)
+        if record_type == "session_meta":
+            return {
+                "type": "session_metadata",
+                "cwd": payload.get("cwd"),
+                "source": payload.get("source"),
+                "contextWindow": payload.get("context_window"),
+            }
+        if record_type == "turn_context":
+            return {"type": "turn_context", "model": payload.get("model")}
+        if record_type == "token_usage_record" and isinstance(payload.get("thread_token_usage"), dict):
+            return {"type": "token_usage", "totals": payload["thread_token_usage"]}
+
+    def _parse_response_item(self, payload):
+        item_type = payload.get("type")
+        if item_type == "message" and payload.get("role") in ("user", "assistant"):
+            content = "\n".join(
+                part["text"] for part in payload.get("content") or []
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            )
+            return {"type": payload["role"], "content": substr_and_length(content)}
+        if item_type == "reasoning":
+            return {"type": "reasoning"}
+        if item_type in ("function_call", "custom_tool_call", "web_search_call"):
+            args = payload.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            event = {
+                "type": "tool_call",
+                "toolName": payload.get("name") or item_type,
+                "callId": payload.get("call_id"),
+                "args": substr_for_obj(args, ignore_fields=["command", "cmd", "path"])
+                if isinstance(args, dict) else {},
+            }
+            if isinstance(payload.get("input"), str):
+                event["input"] = substr_and_length(payload["input"])
+            return event
+        if item_type in ("function_call_output", "custom_tool_call_output") and payload.get("call_id"):
+            return {
+                "type": "tool_result",
+                "callId": payload["call_id"],
+                "content": substr_and_length(payload.get("output")),
+            }
+
+    def _parse_event(self, payload):
+        event_type = payload.get("type")
+        if event_type == "token_count" and isinstance(payload.get("info"), dict):
+            info = payload["info"]
+            return {
+                "type": "token_usage",
+                "totals": info.get("total_token_usage"),
+                "contextWindow": info.get("model_context_window"),
+            }
+        if event_type == "task_started":
+            return {"type": "turn_start", "contextWindow": payload.get("model_context_window")}
+        if event_type in ("task_complete", "turn_aborted"):
+            return {
+                "type": "turn_end",
+                "status": "completed" if event_type == "task_complete" else "aborted",
+                "durationMs": payload.get("duration_ms"),
+            }
+        change = payload.get("item") if event_type == "item_completed" else payload
+        if (
+            isinstance(change, dict)
+            and (event_type == "patch_apply_end" or change.get("type") == "FileChange")
+            and change.get("status") == "completed"
+            and change.get("success") is not False
+            and isinstance(change.get("changes"), dict)
+        ):
+            return {"type": "file_change", "paths": list(change["changes"])}
