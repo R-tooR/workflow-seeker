@@ -10,6 +10,7 @@ class TestCommands:
             ("git status --short", {"git": 1}),
             ("git status; git diff", {"git": 2}),
             ("git status; ls -la", {"git": 1, "ls": 1}),
+            ("find /home/artur/.codex/sessions -type f -name '*.jsonl' | head -12", {"find": 1, "head": 1, "pipe": True}),
             ("", {}),
         ],
     )

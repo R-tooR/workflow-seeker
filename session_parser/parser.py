@@ -22,14 +22,29 @@ def substr_for_obj(obj, substr_size=30, ignore_fields=None):
     return obj
 
 def extract_commands(line: str):
-    separate_cmds = line.split(';')
-    cmds = {}
-    for cmd in separate_cmds:
-        cmd_tool = cmd.split(' ')[0]
+    """Count command names in a shell command string."""
+    separators = re.compile(r"""'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\[\s\S]|(?P<separator>\|\||&&|[;|\n])""")
+    commands = {}
+    start = 0
+    has_pipe = False
+    for match in separators.finditer(line):
+        separator = match["separator"]
+        if separator is None:
+            continue
+        words = line[start:match.start()].split(maxsplit=1)
+        if words:
+            name = words[0]
+            commands[name] = commands.get(name, 0) + 1
+        start = match.end()
+        has_pipe |= separator == "|"
 
-        cmds[cmd_tool] = cmds.get(cmd_tool, 0) + 1
-        
-    return cmds
+    words = line[start:].split(maxsplit=1)
+    if words:
+        name = words[0]
+        commands[name] = commands.get(name, 0) + 1
+    if has_pipe:
+        commands["pipe"] = True
+    return commands
 
 class Parser:
     def __init__(self, session_id):
