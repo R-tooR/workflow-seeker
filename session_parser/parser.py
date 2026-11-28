@@ -229,7 +229,7 @@ class CodexVSCodeParser(Parser):
             else CodexVSCodePathResolver(session_id).resolve_session_path()
         )
 
-    def parse(self):
+    def parse(self, *, include_prompts=False):
         """Return (one-based source row, datetime or None, event) tuples."""
         events = []
         with self.session_details.open(encoding="utf-8") as details:
@@ -240,8 +240,11 @@ class CodexVSCodeParser(Parser):
                     continue
                 if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
                     continue
-                event = self._parse_record(record["payload"], record.get("type"))
+                payload = record["payload"]
+                event = self._parse_record(payload, record.get("type"), include_prompts)
                 if event is not None:
+                    if include_prompts and payload.get("turn_id"):
+                        event["turnId"] = payload["turn_id"]
                     timestamp = record.get("timestamp")
                     event["timestamp"] = timestamp
                     try:
@@ -251,10 +254,12 @@ class CodexVSCodeParser(Parser):
                     events.append((row_number, event_datetime, event))
         return events
 
-    def _parse_record(self, payload, record_type):
+    def _parse_record(self, payload, record_type, include_prompts):
         if record_type == "response_item":
-            return self._parse_response_item(payload)
+            return self._parse_response_item(payload, include_prompts)
         if record_type == "event_msg":
+            if include_prompts and payload.get("type") == "user_message":
+                return {"type": "input_prompt", "content": payload.get("message") or ""}
             return self._parse_event(payload)
         if record_type == "session_meta":
             return {
@@ -273,13 +278,15 @@ class CodexVSCodeParser(Parser):
                 "lastUsage": payload.get("usage"),
             }
 
-    def _parse_response_item(self, payload):
+    def _parse_response_item(self, payload, include_prompts):
         item_type = payload.get("type")
         if item_type == "message" and payload.get("role") in ("user", "assistant"):
             content = "\n".join(
                 part["text"] for part in payload.get("content") or []
                 if isinstance(part, dict) and isinstance(part.get("text"), str)
             )
+            if include_prompts and payload["role"] == "user":
+                return {"type": "user", "content": content}
             return {"type": payload["role"], "content": substr_and_length(content)}
         if item_type == "reasoning":
             return {"type": "reasoning"}

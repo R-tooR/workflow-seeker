@@ -133,3 +133,46 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
     summary = result.stdout.split("===== SUMMARY =====", 1)[1]
     assert "Shell command counts: pwd: 1, ls: 1, printf: 1" in summary
     assert "escaped" not in summary
+def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
+    def usage(total, input_tokens, output_tokens):
+        return {"type": "token_usage_record", "payload": {"thread_token_usage": {
+            "total_tokens": total, "input_tokens": input_tokens, "output_tokens": output_tokens,
+        }}}
+
+    def event(kind, **payload):
+        return {"type": "event_msg", "payload": {"type": kind, **payload}}
+
+    command = "printf 'turn one only'"
+    records = [
+        usage(100, 80, 20),
+        event("task_started", turn_id="first"),
+        event("user_message", message="A full prompt that is longer than the normal preview."),
+        {"type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "arguments": {"cmd": command},
+        }},
+        usage(115, 90, 25),
+        event("task_complete", turn_id="first", duration_ms=42),
+        usage(120, 93, 27),
+        event("task_started", turn_id="second"),
+        event("user_message", message="Second prompt"),
+        usage(150, 120, 30),
+    ]
+    rollout = tmp_path / ROLLOUT
+    rollout.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    cli = Path(__file__).resolve().parents[1] / "llm_usg_stats.py"
+    invocation = [sys.executable, str(cli), "--per-turn", str(rollout)]
+    plain = subprocess.check_output(invocation, text=True)
+    decorated = subprocess.check_output([*invocation, "-v", "-s"], text=True)
+
+    assert plain.startswith("TURN 1: 20 total tokens (13 input / 7 output) — completed, 42 ms\n")
+    assert "input prompt: A full prompt that is longer than the normal preview." in plain
+    assert "TURN 2: 30 total tokens (27 input / 3 output) — incomplete" in plain
+    assert command not in plain
+    assert "Shell command counts:" not in plain
+    first, second, rest = decorated.split("---\n")
+    assert rest == ""
+    assert "===== SUMMARY =====" not in decorated
+    assert f"$ {command}" in first
+    assert "Shell command counts: printf: 1" in first
+    assert command not in second
+    assert "Shell command counts: none" in second

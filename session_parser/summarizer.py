@@ -1,3 +1,4 @@
+import json
 from collections import Counter
 
 from session_parser.parser import extract_commands
@@ -10,6 +11,18 @@ def format_command_counts(commands):
             {name: count for name, count in extract_commands(command).items() if count is not True}
         )
     return ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none"
+
+
+def verbose_codex_event(event):
+    if event["type"] != "tool_call":
+        return event
+    visible = {key: value for key, value in event.items() if key not in ("input", "patch")}
+    if "toolCalls" in visible:
+        visible["toolCalls"] = [
+            {key: value for key, value in call.items() if key != "patch"}
+            for call in visible["toolCalls"]
+        ]
+    return visible
 
 
 class Summarizer:
@@ -80,6 +93,87 @@ Context usage: {[round(l, 2) for l in context_usg]}
 
 
 class CodexVSCodeSummarizer(Summarizer):
+    def _turns(self, events):
+        latest = {}
+        turn = None
+        for entry in events:
+            _, _, event = entry
+            kind = event["type"]
+            if kind == "turn_start":
+                if turn is not None:
+                    yield turn
+                turn = {
+                    "id": event.get("turnId"), "events": [], "before": latest,
+                    "after": {}, "end": None, "hasPrompt": False,
+                }
+
+            totals = event.get("totals") if kind == "token_usage" else None
+            if totals:
+                latest = totals
+            if turn is None:
+                continue
+            if turn["id"] and event.get("turnId") and event["turnId"] != turn["id"]:
+                continue
+            if turn["end"] is not None and not totals:
+                continue
+
+            if kind in ("user", "input_prompt") and not turn["hasPrompt"]:
+                turn["before"] = latest
+                turn["hasPrompt"] = True
+            if totals:
+                turn["after"] = totals
+            if kind == "turn_end":
+                turn["end"] = event
+            turn["events"].append(entry)
+
+        if turn is not None:
+            yield turn
+
+    def summarize_turns(self, events, *, verbose=False, summary=False):
+        for number, turn in enumerate(self._turns(events), start=1):
+            turn_events = turn["events"]
+            prompts = [event for _, _, event in turn_events if event["type"] == "input_prompt"]
+            if not prompts:
+                prompts = [event for _, _, event in turn_events if event["type"] == "user"]
+            prompt = prompts[0] if prompts else None
+            before, after = turn["before"], turn["after"]
+
+            def token_delta(key):
+                if key not in after or (before and key not in before):
+                    return "unavailable"
+                return after[key] - before.get(key, 0)
+
+            end = turn["end"] or {}
+            duration = end.get("durationMs")
+            timing = f", {duration} ms" if duration is not None else ""
+            yield (
+                f"TURN {number}: {token_delta('total_tokens')} total tokens "
+                f"({token_delta('input_tokens')} input / {token_delta('output_tokens')} output)"
+                f" — {end.get('status', 'incomplete')}{timing}"
+            )
+            yield f"input prompt: {prompt['content'] if prompt else '(unavailable)'}"
+            for _, _, event in turn_events:
+                if event is prompt or (
+                    event["type"] == "user" and any(event["content"] == p["content"] for p in prompts)
+                ):
+                    continue
+                if verbose:
+                    visible = verbose_codex_event(event)
+                else:
+                    fields = ("type", "toolName", "status", "paths", "content")
+                    visible = {key: event[key] for key in fields if key in event}
+                yield json.dumps(visible, ensure_ascii=False)
+
+            if verbose:
+                for command in self.shell_commands(turn_events):
+                    yield f"$ {command}"
+            if summary:
+                yield f"Shell command counts: {format_command_counts(self.shell_commands(turn_events))}"
+                tools = Counter(event["toolName"] for _, _, event in turn_events
+                                if event["type"] == "tool_call")
+                yield f"Recorded tool calls: {sum(tools.values())}"
+            yield "---"
+
     def shell_commands(self, events):
         for _, _, event in events:
             if event["type"] != "tool_call":
