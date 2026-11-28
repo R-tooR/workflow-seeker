@@ -90,7 +90,7 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
     assert "Turns: 1 completed, 1 aborted" in summary
     assert "Turn time: 25 ms across 2 recorded turns" in summary
     assert "Recorded tool calls: 2 (exec (1), exec_command (1))" in summary
-    assert "Recorded shell commands (2):\npwd\nls\npwd" in summary
+    assert "Shell command counts: pwd: 2, ls: 1" in summary
     assert "Files changed (1):\n/workspace/file.py" in summary
     assert "/workspace/failed.py" not in summary
 
@@ -128,4 +128,7 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
     assert verbose_event["timestamp"] == "2026-11-28T16:14:01.123Z"
     assert verbose_event["toolCalls"][1] == {"toolName": "apply_patch"}
     assert "example patch content" not in result.stdout
-    assert "Recorded shell commands (2):\npwd\nls" in result.stdout
+    assert verbose_event["toolCalls"][0]["command"] == "pwd\nls"
+    summary = result.stdout.split("===== SUMMARY =====", 1)[1]
+    assert "Shell command counts: pwd: 1, ls: 1, printf: 1" in summary
+    assert "escaped" not in summary

@@ -1,5 +1,16 @@
 from collections import Counter
 
+from session_parser.parser import extract_commands
+
+
+def format_command_counts(commands):
+    counts = Counter()
+    for command in commands:
+        counts.update(
+            {name: count for name, count in extract_commands(command).items() if count is not True}
+        )
+    return ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none"
+
 
 class Summarizer:
     def __init__(self):
@@ -50,8 +61,7 @@ class KiroV3Summarizer(Summarizer):
                 time_elapsed.append(event["elapsedTime"])
 
         return (f"""
-Bash cmds:
-{chr(10).join("$ " + cmd for cmd in bash_used)}
+Bash command counts: {format_command_counts(bash_used)}
 
 Files read:
 {chr(10).join(files_read)}
@@ -176,8 +186,7 @@ class CodexVSCodeSummarizer(Summarizer):
             *(f"{key}: {[sample['totals'].get(key) for sample in token_history]}"
               for key in token_types),
             f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'}): {tools_used}",
-            f"Recorded shell commands ({len(commands)}):",
-            *commands,
+            f"Shell command counts: {format_command_counts(commands)}",
             f"Explicit file reads ({len(files_read)}):",
             *files_read,
             f"Files changed ({len(files_changed)}):",
