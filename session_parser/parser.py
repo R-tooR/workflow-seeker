@@ -21,6 +21,16 @@ def substr_for_obj(obj, substr_size=30, ignore_fields=None):
         obj = {k: substr_and_length(v, substr_size=substr_size) if k not in ignore_fields else v for k, v in obj.items()}
     return obj
 
+def extract_commands(line: str):
+    separate_cmds = line.split(';')
+    cmds = {}
+    for cmd in separate_cmds:
+        cmd_tool = cmd.split(' ')[0]
+
+        cmds[cmd_tool] = cmds.get(cmd_tool, 0) + 1
+        
+    return cmds
+
 class Parser:
     def __init__(self, session_id):
         self.session_id = session_id
