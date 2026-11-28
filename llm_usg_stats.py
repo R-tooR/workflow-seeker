@@ -14,8 +14,12 @@ parser.add_argument('-s', '--show-summary', help="Shows tool activity, timing, a
 parser.add_argument('-v', '--verbose', help="Shows parsed events", action=argparse.BooleanOptionalAction)
 parser.add_argument('-t', '--tool', choices=("kiro-cli", "codex-vscode"))
 parser.add_argument('--per-turn', action='store_true', help="Shows Codex events and token usage by turn")
+parser.add_argument('--prune-above', type=int, metavar='N',
+                    help="Keeps N characters in text previews (default 30, or 100 with --per-turn)")
 
 args = parser.parse_args()
+if args.prune_above is not None and args.prune_above < 0:
+    parser.error("--prune-above must be non-negative")
 args.tool = args.tool or ("codex-vscode" if args.per_turn else "kiro-cli")
 if args.per_turn and args.tool != "codex-vscode":
     parser.error("--per-turn requires codex-vscode")
@@ -23,13 +27,14 @@ if not args.per_turn:
     print(args.session_id, args.tool)
 
 if args.tool == "kiro-cli":
-    events = KiroV3CliParser(session_id=args.session_id).parse()
+    preview_size = 30 if args.prune_above is None else args.prune_above
+    events = KiroV3CliParser(session_id=args.session_id).parse(preview_size=preview_size)
     summarizer = KiroV3Summarizer()
 else:
     session_file = args.session_id if args.session_id.endswith(".jsonl") else None
     try:
         events = CodexVSCodeParser(args.session_id, full_session_path=session_file).parse(
-            include_prompts=args.per_turn
+            include_prompts=args.per_turn, preview_size=args.prune_above
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

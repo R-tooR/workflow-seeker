@@ -134,9 +134,9 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
     assert "Shell command counts: pwd: 1, ls: 1, printf: 1" in summary
     assert "escaped" not in summary
 def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
-    def usage(total, input_tokens, output_tokens):
+    def usage(total, input_tokens, output_tokens, **extra):
         return {"type": "token_usage_record", "payload": {"thread_token_usage": {
-            "total_tokens": total, "input_tokens": input_tokens, "output_tokens": output_tokens,
+            "total_tokens": total, "input_tokens": input_tokens, "output_tokens": output_tokens, **extra,
         }}}
 
     def event(kind, **payload):
@@ -145,7 +145,7 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
     command = "printf 'turn one only'"
     patch = "*** Begin Patch\n*** Add File: sample.txt\n+do not print this patch\n*** End Patch"
     records = [
-        usage(100, 80, 20),
+        usage(100, 80, 20, cached_input_tokens=60),
         event("task_started", turn_id="first"),
         event("user_message", message="A full prompt that is longer than the normal preview."),
         {"type": "response_item", "payload": {
@@ -157,9 +157,10 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
             "type": "message", "role": "assistant", "content": [{"text": "x" * 126}],
         }},
         event("patch_apply_end", status="completed", success=True, changes={"sample.txt": {}}),
-        usage(115, 90, 25),
+        usage(115, 90, 25, cached_input_tokens=66),
+        usage(115, 90, 25, cached_input_tokens=66),
         event("task_complete", turn_id="first", duration_ms=42),
-        usage(120, 93, 27),
+        usage(120, 93, 27, cached_input_tokens=68),
         event("task_started", turn_id="second"),
         event("user_message", message="Second prompt"),
         usage(150, 120, 30),
@@ -169,15 +170,20 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
     cli = Path(__file__).resolve().parents[1] / "llm_usg_stats.py"
     invocation = [sys.executable, str(cli), "--per-turn", str(rollout)]
     plain = subprocess.check_output(invocation, text=True)
+    custom_preview = subprocess.check_output([*invocation, "--prune-above", "110"], text=True)
     decorated = subprocess.check_output([*invocation, "-v", "-s"], text=True)
 
     assert plain.startswith("TURN 1: 20 total tokens (13 input / 7 output) — completed, 42 ms\n")
     assert "input prompt: A full prompt that is longer than the normal preview." in plain
     assert "TURN 2: 30 total tokens (27 input / 3 output) — incomplete" in plain
+    assert "Model calls: 2 | Average input per call: 6.5 | Uncached input: 5" in plain
+    assert "Model calls: 1 | Average input per call: 27.0 | Uncached input: unavailable" in plain
     assert json.dumps(command) in plain
     assert '"input_tokens": 93, "output_tokens": 27' in plain
     assert '"type": "reasoning", "id": "reason-1", "summary": []' in plain
     assert "x" * 100 + "... LENGTH=126" in plain
+    assert "x" * 110 + "... LENGTH=126" in custom_preview
+    assert "input prompt: A full prompt that is longer than the normal preview." in custom_preview
     assert '{"type": "file_change", "paths": ["sample.txt"]}' in plain
     assert "do not print this patch" not in decorated
     assert "Shell command counts:" not in plain
@@ -186,7 +192,8 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
     assert rest.startswith("===== SUMMARY =====\n")
     assert "Shell command counts: printf: 1" in rest
     assert f"$ {command}" in first
-    assert first.splitlines()[1:4] == [
+    assert first.splitlines()[1:5] == [
+        "Model calls: 2 | Average input per call: 6.5 | Uncached input: 5",
         "Shell command counts: printf: 1",
         "Recorded tool calls: 1",
         "input prompt: A full prompt that is longer than the normal preview.",

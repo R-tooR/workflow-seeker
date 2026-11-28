@@ -64,7 +64,7 @@ class KiroV3CliParser(Parser):
         super().__init__(session_id)
         self.session_details = KiroV3PathResolver(session_id).resolve_session_path()
 
-    def parse(self):
+    def parse(self, *, preview_size=30):
         """Extract events from the session's messages.jsonl file.
 
         Each line is a JSON object whose ``payload`` holds the event data.
@@ -97,16 +97,16 @@ class KiroV3CliParser(Parser):
                     events.append(
                         {
                             "type": event_type,
-                            "content": substr_and_length(payload.get("content")),
-                            "images": substr_and_length(payload.get("images")),
-                            "documents": substr_and_length(payload.get("documents")),
+                            "content": substr_and_length(payload.get("content"), preview_size),
+                            "images": substr_and_length(payload.get("images"), preview_size),
+                            "documents": substr_and_length(payload.get("documents"), preview_size),
                         }
                     )
                 elif event_type == "steering_inclusion":
                     events.append(
                         {
                             "type": event_type,
-                            "documents": substr_and_length(payload.get("documents")),
+                            "documents": substr_and_length(payload.get("documents"), preview_size),
                         }
                     )
                 elif event_type == "usage_summary":
@@ -137,7 +137,7 @@ class KiroV3CliParser(Parser):
                     events.append(
                         {
                             "type": event_type,
-                            "content": substr_and_length(payload.get("content")),
+                            "content": substr_and_length(payload.get("content"), preview_size),
                             "operationType": payload.get("operationType"),
                         }
                     )
@@ -171,7 +171,7 @@ class KiroV3CliParser(Parser):
                         {
                             "type": event_type,
                             "toolName": payload.get("toolName"),
-                            "args": substr_for_obj(payload.get("args"), ignore_fields=["command", "path"]),
+                            "args": substr_for_obj(payload.get("args"), preview_size, ignore_fields=["command", "path"]),
                             "status": payload.get("status"),
                             "kind": payload.get("kind"),
                             "actionType": payload.get("actionType"),
@@ -181,7 +181,7 @@ class KiroV3CliParser(Parser):
                     events.append(
                         {
                             "type": event_type,
-                            "content": substr_and_length(payload.get("content")),
+                            "content": substr_and_length(payload.get("content"), preview_size),
                             "success": payload.get("success"),
                             "durationMs": payload.get("durationMs"),
                         }
@@ -229,8 +229,10 @@ class CodexVSCodeParser(Parser):
             else CodexVSCodePathResolver(session_id).resolve_session_path()
         )
 
-    def parse(self, *, include_prompts=False):
+    def parse(self, *, include_prompts=False, preview_size=None):
         """Return (one-based source row, datetime or None, event) tuples."""
+        if preview_size is None:
+            preview_size = 100 if include_prompts else 30
         events = []
         with self.session_details.open(encoding="utf-8") as details:
             for row_number, line in enumerate(details, start=1):
@@ -241,7 +243,7 @@ class CodexVSCodeParser(Parser):
                 if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
                     continue
                 payload = record["payload"]
-                event = self._parse_record(payload, record.get("type"), include_prompts)
+                event = self._parse_record(payload, record.get("type"), include_prompts, preview_size)
                 if event is not None:
                     if include_prompts and payload.get("turn_id"):
                         event["turnId"] = payload["turn_id"]
@@ -254,9 +256,9 @@ class CodexVSCodeParser(Parser):
                     events.append((row_number, event_datetime, event))
         return events
 
-    def _parse_record(self, payload, record_type, include_prompts):
+    def _parse_record(self, payload, record_type, include_prompts, preview_size):
         if record_type == "response_item":
-            return self._parse_response_item(payload, include_prompts)
+            return self._parse_response_item(payload, include_prompts, preview_size)
         if record_type == "event_msg":
             if include_prompts and payload.get("type") == "user_message":
                 return {"type": "input_prompt", "content": payload.get("message") or ""}
@@ -278,9 +280,8 @@ class CodexVSCodeParser(Parser):
                 "lastUsage": payload.get("usage"),
             }
 
-    def _parse_response_item(self, payload, include_prompts):
+    def _parse_response_item(self, payload, include_prompts, preview_size):
         item_type = payload.get("type")
-        preview_size = 100 if include_prompts else 30
         if item_type == "message" and payload.get("role") in ("user", "assistant"):
             content = "\n".join(
                 part["text"] for part in payload.get("content") or []

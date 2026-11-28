@@ -173,6 +173,28 @@ class CodexVSCodeSummarizer(Summarizer):
                 f"({token_delta('input_tokens')} input / {token_delta('output_tokens')} output)"
                 f" — {end.get('status', 'incomplete')}{timing}"
             )
+            model_calls = 0
+            previous = before
+            for sample in self.token_usage_history(turn_events):
+                totals = sample["totals"]
+                # An unchanged cumulative total is a repeat, not a new call.
+                if totals.get("total_tokens") != previous.get("total_tokens"):
+                    model_calls += 1
+                previous = totals
+
+            input_tokens = token_delta("input_tokens")
+            cached_input = token_delta("cached_input_tokens")
+            average = "unavailable"
+            uncached = "unavailable"
+            if isinstance(input_tokens, int):
+                if model_calls:
+                    average = f"{input_tokens / model_calls:,.1f}"
+                if isinstance(cached_input, int):
+                    uncached = f"{input_tokens - cached_input:,}"
+            yield (
+                f"Model calls: {model_calls} | Average input per call: {average} "
+                f"| Uncached input: {uncached}"
+            )
             if summary:
                 yield f"Shell command counts: {format_command_counts(self.shell_commands(turn_events))}"
                 tools = Counter(event["toolName"] for _, _, event in turn_events
