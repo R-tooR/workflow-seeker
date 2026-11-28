@@ -129,6 +129,7 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
     assert verbose_event["toolCalls"][1] == {"toolName": "apply_patch"}
     assert "example patch content" not in result.stdout
     assert verbose_event["toolCalls"][0]["command"] == "pwd\nls"
+    assert "===== SHELL COMMANDS =====\n$ pwd\nls\n$ printf" in result.stdout
     summary = result.stdout.split("===== SUMMARY =====", 1)[1]
     assert "Shell command counts: pwd: 1, ls: 1, printf: 1" in summary
     assert "escaped" not in summary

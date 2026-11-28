@@ -29,9 +29,14 @@ Flow analysis: adding a number to tool, bash, read, write, reasoning, timeElapse
 """
 
 class KiroV3Summarizer(Summarizer):
+    def shell_commands(self, events):
+        for event in events:
+            if event["type"] == "tool_call" and event["toolName"] == "execute_bash":
+                yield event["args"]["command"]
+
     def summarize_events(self, events):
         tools_used = []
-        bash_used = []
+        bash_used = list(self.shell_commands(events))
         files_read = []
         files_written = []
         reasoning_steps_no = 0
@@ -44,8 +49,6 @@ class KiroV3Summarizer(Summarizer):
         for event in events:
             assert type(event) == dict
             if event["type"] == "tool_call":
-                if event["toolName"] == "execute_bash":
-                    bash_used.append(event["args"]["command"])
                 if event["toolName"] == "read_file":
                     files_read.append(event["args"]["path"])
                 if event["toolName"] == "fs_write" or event["toolName"] == "str_replace":
@@ -77,6 +80,18 @@ Context usage: {[round(l, 2) for l in context_usg]}
 
 
 class CodexVSCodeSummarizer(Summarizer):
+    def shell_commands(self, events):
+        for _, _, event in events:
+            if event["type"] != "tool_call":
+                continue
+            args = event["args"]
+            command = args.get("cmd") or args.get("command")
+            if event["toolName"] in ("exec_command", "shell_command", "shell") and isinstance(command, str):
+                yield command
+            for call in event.get("toolCalls", ()):
+                if call["toolName"] == "exec_command":
+                    yield call["command"]
+
     def token_usage_history(self, events):
         """Return chronological token snapshots with the recorded context window."""
         history = []
@@ -116,7 +131,6 @@ class CodexVSCodeSummarizer(Summarizer):
 
     def summarize_events(self, events):
         tools_used = Counter()
-        commands = []
         files_read = []
         files_changed = set()
         models = []
@@ -151,13 +165,6 @@ class CodexVSCodeSummarizer(Summarizer):
                 name = event["toolName"]
                 tools_used[name] += 1
                 args = event["args"]
-                command = args.get("cmd") or args.get("command")
-                if name in ("exec_command", "shell_command", "shell") and isinstance(command, str):
-                    commands.append(command)
-                commands.extend(
-                    call["command"] for call in event.get("toolCalls", ())
-                    if call["toolName"] == "exec_command"
-                )
                 if name == "read_file" and isinstance(args.get("path"), str):
                     files_read.append(args["path"])
 
@@ -186,7 +193,7 @@ class CodexVSCodeSummarizer(Summarizer):
             *(f"{key}: {[sample['totals'].get(key) for sample in token_history]}"
               for key in token_types),
             f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'}): {tools_used}",
-            f"Shell command counts: {format_command_counts(commands)}",
+            f"Shell command counts: {format_command_counts(self.shell_commands(events))}",
             f"Explicit file reads ({len(files_read)}):",
             *files_read,
             f"Files changed ({len(files_changed)}):",

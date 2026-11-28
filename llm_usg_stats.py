@@ -39,6 +39,11 @@ if args.verbose:
                     for call in event["toolCalls"]
                 ]
         print(json.dumps(event))
+    commands = list(summarizer.shell_commands(events))
+    if commands:
+        print("===== SHELL COMMANDS =====")
+        for command in commands:
+            print(f"$ {command}")
 
 if args.show_summary:
     print("===== SUMMARY =====")
