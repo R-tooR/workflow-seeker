@@ -29,7 +29,8 @@ else:
     summarizer = CodexVSCodeSummarizer()
 
 if args.verbose:
-    for event in events:
+    verbose_events = (event for _, _, event in events) if args.tool == "codex-vscode" else events
+    for event in verbose_events:
         if args.tool == "codex-vscode" and event["type"] == "tool_call":
             event = {key: value for key, value in event.items() if key not in ("input", "patch")}
             if "toolCalls" in event:

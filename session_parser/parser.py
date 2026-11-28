@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 from session_parser.path_resolver import CodexVSCodePathResolver, KiroV3PathResolver
@@ -199,10 +200,10 @@ class CodexVSCodeParser(Parser):
         )
 
     def parse(self):
-        """Read a rollout in order, skipping incomplete JSONL records."""
+        """Return (one-based source row, datetime or None, event) tuples."""
         events = []
         with self.session_details.open(encoding="utf-8") as details:
-            for line in details:
+            for row_number, line in enumerate(details, start=1):
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
@@ -211,8 +212,13 @@ class CodexVSCodeParser(Parser):
                     continue
                 event = self._parse_record(record["payload"], record.get("type"))
                 if event is not None:
-                    event["timestamp"] = record.get("timestamp")
-                    events.append(event)
+                    timestamp = record.get("timestamp")
+                    event["timestamp"] = timestamp
+                    try:
+                        event_datetime = datetime.fromisoformat(timestamp)
+                    except (TypeError, ValueError):
+                        event_datetime = None
+                    events.append((row_number, event_datetime, event))
         return events
 
     def _parse_record(self, payload, record_type):

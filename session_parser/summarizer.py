@@ -72,7 +72,7 @@ class CodexVSCodeSummarizer(Summarizer):
         history = []
         context_window = None
         model = None
-        for event in events:
+        for _, _, event in events:
             if event.get("contextWindow") is not None:
                 context_window = event["contextWindow"]
             if event["type"] == "turn_context":
@@ -119,7 +119,7 @@ class CodexVSCodeSummarizer(Summarizer):
         turns = Counter()
         durations = []
 
-        for event in events:
+        for _, _, event in events:
             event_type = event["type"]
             if event.get("contextWindow") is not None:
                 context_window = event["contextWindow"]

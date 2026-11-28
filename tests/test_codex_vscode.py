@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -104,11 +105,14 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
         "await tools.exec_command({cmd: `printf 'escaped\\` backtick'`});\n"
     )
     rollout = tmp_path / ROLLOUT
-    rollout.write_text(json.dumps({
+    rollout.write_text("\n" + json.dumps({
+        "timestamp": "2026-11-28T16:14:01.123Z",
         "type": "response_item",
         "payload": {"type": "custom_tool_call", "name": "exec", "input": source},
     }), encoding="utf-8")
-    event, = CodexVSCodeParser(SESSION_ID, full_session_path=rollout).parse()
+    (row_number, event_datetime, event), = CodexVSCodeParser(SESSION_ID, full_session_path=rollout).parse()
+    assert row_number == 2
+    assert event_datetime == datetime(2026, 11, 28, 16, 14, 1, 123000, tzinfo=timezone.utc)
     assert event["toolCalls"] == [
         {"toolName": "exec_command", "command": "pwd\nls"},
         {"toolName": "apply_patch", "patch": patch},
@@ -121,6 +125,7 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
         capture_output=True, text=True, check=True,
     )
     verbose_event = json.loads(result.stdout.splitlines()[1])
+    assert verbose_event["timestamp"] == "2026-11-28T16:14:01.123Z"
     assert verbose_event["toolCalls"][1] == {"toolName": "apply_patch"}
     assert "example patch content" not in result.stdout
     assert "Recorded shell commands (2):\npwd\nls" in result.stdout
