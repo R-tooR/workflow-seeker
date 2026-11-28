@@ -186,6 +186,10 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
     assert rest.startswith("===== SUMMARY =====\n")
     assert "Shell command counts: printf: 1" in rest
     assert f"$ {command}" in first
-    assert "Shell command counts: printf: 1" in first
+    assert first.splitlines()[1:4] == [
+        "Shell command counts: printf: 1",
+        "Recorded tool calls: 1",
+        "input prompt: A full prompt that is longer than the normal preview.",
+    ]
     assert command not in second
     assert "Shell command counts: none" in second

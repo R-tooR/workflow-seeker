@@ -173,6 +173,11 @@ class CodexVSCodeSummarizer(Summarizer):
                 f"({token_delta('input_tokens')} input / {token_delta('output_tokens')} output)"
                 f" — {end.get('status', 'incomplete')}{timing}"
             )
+            if summary:
+                yield f"Shell command counts: {format_command_counts(self.shell_commands(turn_events))}"
+                tools = Counter(event["toolName"] for _, _, event in turn_events
+                                if event["type"] == "tool_call")
+                yield f"Recorded tool calls: {sum(tools.values())}"
             yield f"input prompt: {prompt['content'] if prompt else '(unavailable)'}"
             for _, _, event in turn_events:
                 if event is prompt or (
@@ -188,11 +193,6 @@ class CodexVSCodeSummarizer(Summarizer):
             if verbose:
                 for command in self.shell_commands(turn_events):
                     yield f"$ {command}"
-            if summary:
-                yield f"Shell command counts: {format_command_counts(self.shell_commands(turn_events))}"
-                tools = Counter(event["toolName"] for _, _, event in turn_events
-                                if event["type"] == "tool_call")
-                yield f"Recorded tool calls: {sum(tools.values())}"
             yield "---"
 
     def shell_commands(self, events):
