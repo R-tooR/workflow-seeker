@@ -108,6 +108,8 @@ class CodexVSCodeSummarizer(Summarizer):
                 command = args.get("cmd") or args.get("command")
                 if name in ("exec_command", "shell_command", "shell") and isinstance(command, str):
                     commands.append(command)
+                elif name == "exec" and "input" in event:
+                    commands.append(event["input"])
                 if name == "read_file" and isinstance(args.get("path"), str):
                     files_read.append(args["path"])
 
@@ -132,9 +134,9 @@ class CodexVSCodeSummarizer(Summarizer):
             f"Reasoning records: {reasoning_steps}",
             f"Tokens: {token_counts or 'unavailable'}",
             f"Latest context window: {context_window if context_window is not None else 'unavailable'}",
-            f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'})",
-            f"Recorded shell commands ({len(commands)}):",
-            *(f"$ {command}" for command in commands),
+            f"Recorded tool calls: {sum(tools_used.values())} ({tool_counts or 'none'}): {tools_used}",
+            f"Recorded shell commands and exec inputs ({len(commands)}):",
+            *commands,
             f"Explicit file reads ({len(files_read)}):",
             *files_read,
             f"Files changed ({len(files_changed)}):",

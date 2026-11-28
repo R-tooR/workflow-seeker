@@ -225,7 +225,7 @@ class CodexVSCodeParser(Parser):
                 if isinstance(args, dict) else {},
             }
             if isinstance(payload.get("input"), str):
-                event["input"] = substr_and_length(payload["input"])
+                event["input"] = payload["input"]
             return event
         if item_type in ("function_call_output", "custom_tool_call_output") and payload.get("call_id"):
             return {

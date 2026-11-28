@@ -29,11 +29,12 @@ def test_resolver_prefers_active_then_falls_back_to_archive(tmp_path, monkeypatc
 
 
 def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
+    exec_input = "  text(await tools.exec_command({cmd:`pwd\nls`}))\n"
     records = [
         ("session_meta", {"cwd": "/workspace", "source": "vscode"}),
         ("turn_context", {"model": "example-model"}),
         ("response_item", {"type": "reasoning"}),
-        ("response_item", {"type": "custom_tool_call", "name": "exec", "input": "tool code"}),
+        ("response_item", {"type": "custom_tool_call", "name": "exec", "input": exec_input}),
         ("response_item", {"type": "function_call", "name": "exec_command",
                            "arguments": json.dumps({"cmd": "pwd"})}),
         ("event_msg", {"type": "token_count", "info": {
@@ -70,6 +71,6 @@ def test_summary_uses_cumulative_tokens_and_recorded_activity(tmp_path):
     assert "Turns: 1 completed, 1 aborted" in summary
     assert "Turn time: 25 ms across 2 recorded turns" in summary
     assert "Recorded tool calls: 2 (exec (1), exec_command (1))" in summary
-    assert "Recorded shell commands (1):\n$ pwd" in summary
+    assert "Recorded shell commands and exec inputs (2):\n" + exec_input + "\npwd" in summary
     assert "Files changed (1):\n/workspace/file.py" in summary
     assert "/workspace/failed.py" not in summary
