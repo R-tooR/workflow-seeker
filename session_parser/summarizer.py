@@ -25,6 +25,28 @@ def verbose_codex_event(event):
     return visible
 
 
+def compact_turn_event(event):
+    kind = event["type"]
+    if kind == "reasoning":
+        return event
+    fields = ("type", "toolName", "status", "paths", "content")
+    visible = {key: event[key] for key in fields if key in event}
+    if kind == "token_usage":
+        for key in ("totals", "lastUsage"):
+            if isinstance(event.get(key), dict):
+                visible[key] = {
+                    name: event[key][name] for name in ("input_tokens", "output_tokens")
+                    if name in event[key]
+                }
+    if kind == "tool_call":
+        if event["toolName"] in ("exec_command", "shell_command", "shell"):
+            args = event["args"]
+            visible["command"] = args.get("cmd") or args.get("command")
+        if "toolCalls" in event:
+            visible["toolCalls"] = verbose_codex_event(event)["toolCalls"]
+    return visible
+
+
 class Summarizer:
     def __init__(self):
         pass
@@ -160,8 +182,7 @@ class CodexVSCodeSummarizer(Summarizer):
                 if verbose:
                     visible = verbose_codex_event(event)
                 else:
-                    fields = ("type", "toolName", "status", "paths", "content")
-                    visible = {key: event[key] for key in fields if key in event}
+                    visible = compact_turn_event(event)
                 yield json.dumps(visible, ensure_ascii=False)
 
             if verbose:

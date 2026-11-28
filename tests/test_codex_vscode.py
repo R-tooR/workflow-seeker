@@ -143,13 +143,20 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
         return {"type": "event_msg", "payload": {"type": kind, **payload}}
 
     command = "printf 'turn one only'"
+    patch = "*** Begin Patch\n*** Add File: sample.txt\n+do not print this patch\n*** End Patch"
     records = [
         usage(100, 80, 20),
         event("task_started", turn_id="first"),
         event("user_message", message="A full prompt that is longer than the normal preview."),
         {"type": "response_item", "payload": {
-            "type": "function_call", "name": "exec_command", "arguments": {"cmd": command},
+            "type": "custom_tool_call", "name": "exec",
+            "input": f"tools.exec_command({{cmd: {json.dumps(command)}}}); tools.apply_patch({json.dumps(patch)})",
         }},
+        {"type": "response_item", "payload": {"type": "reasoning", "id": "reason-1", "summary": []}},
+        {"type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "content": [{"text": "x" * 126}],
+        }},
+        event("patch_apply_end", status="completed", success=True, changes={"sample.txt": {}}),
         usage(115, 90, 25),
         event("task_complete", turn_id="first", duration_ms=42),
         usage(120, 93, 27),
@@ -167,7 +174,12 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
     assert plain.startswith("TURN 1: 20 total tokens (13 input / 7 output) — completed, 42 ms\n")
     assert "input prompt: A full prompt that is longer than the normal preview." in plain
     assert "TURN 2: 30 total tokens (27 input / 3 output) — incomplete" in plain
-    assert command not in plain
+    assert json.dumps(command) in plain
+    assert '"input_tokens": 93, "output_tokens": 27' in plain
+    assert '"type": "reasoning", "id": "reason-1", "summary": []' in plain
+    assert "x" * 100 + "... LENGTH=126" in plain
+    assert '{"type": "file_change", "paths": ["sample.txt"]}' in plain
+    assert "do not print this patch" not in decorated
     assert "Shell command counts:" not in plain
     first, second, rest = decorated.split("---\n")
     assert "===== SUMMARY =====" not in plain

@@ -280,6 +280,7 @@ class CodexVSCodeParser(Parser):
 
     def _parse_response_item(self, payload, include_prompts):
         item_type = payload.get("type")
+        preview_size = 100 if include_prompts else 30
         if item_type == "message" and payload.get("role") in ("user", "assistant"):
             content = "\n".join(
                 part["text"] for part in payload.get("content") or []
@@ -287,9 +288,12 @@ class CodexVSCodeParser(Parser):
             )
             if include_prompts and payload["role"] == "user":
                 return {"type": "user", "content": content}
-            return {"type": payload["role"], "content": substr_and_length(content)}
+            return {"type": payload["role"], "content": substr_and_length(content, preview_size)}
         if item_type == "reasoning":
-            return {"type": "reasoning"}
+            event = {"type": "reasoning"}
+            if include_prompts:
+                event.update({key: payload[key] for key in ("id", "status", "summary") if key in payload})
+            return event
         if item_type in ("function_call", "custom_tool_call", "web_search_call"):
             args = payload.get("arguments", {})
             if isinstance(args, str):
@@ -301,7 +305,7 @@ class CodexVSCodeParser(Parser):
                 "type": "tool_call",
                 "toolName": payload.get("name") or item_type,
                 "callId": payload.get("call_id"),
-                "args": substr_for_obj(args, ignore_fields=["command", "cmd", "path"])
+                "args": substr_for_obj(args, preview_size, ignore_fields=["command", "cmd", "path"])
                 if isinstance(args, dict) else {},
             }
             if isinstance(payload.get("input"), str):
@@ -315,7 +319,7 @@ class CodexVSCodeParser(Parser):
             return {
                 "type": "tool_result",
                 "callId": payload["call_id"],
-                "content": substr_and_length(payload.get("output")),
+                "content": substr_and_length(payload.get("output"), preview_size),
             }
 
     def _parse_code_mode_calls(self, source):
