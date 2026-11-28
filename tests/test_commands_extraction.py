@@ -10,8 +10,17 @@ class TestCommands:
             ("git status --short", {"git": 1}),
             ("git status; git diff", {"git": 2}),
             ("git status; ls -la", {"git": 1, "ls": 1}),
+            ("echo 'left | right'", {"echo": 1}),
+            ('echo "|"', {"echo": 1}),
             ("find /home/artur/.codex/sessions -type f -name '*.jsonl' | head -12", {"find": 1, "head": 1, "pipe": True}),
             ("", {}),
+            ("rg -n 'payload\[\"input\"\]|commands|tool code|Recorded shell' session_parser tests; git status --short", {"rg": 1, "git": 1}),
+            ("PYTHONPATH=/tmp/eval-llm-pytest.HvWynl python3 -m pytest -q tests/test_commands_extraction.py", {"python3": 1}),
+            ('CLASSPATH="/opt/my libs/*:." JAVA_HOME=/opt/jdk java Main', {"java": 1}),
+            ("./gradle build", {"./gradle": 1}),
+            ("JAVA_HOME=/opt/jdk ./gradle test", {"./gradle": 1}),
+            ('./gradlew clean build', {"./gradlew": 1}),
+            ('../../dir/gradlew clean build', {"../../dir/gradlew": 1})
         ],
     )
     def test_extract_commands(self, line, expected):

@@ -1,5 +1,6 @@
 import json
 import re
+import shlex
 from datetime import datetime
 from pathlib import Path
 
@@ -24,24 +25,28 @@ def substr_for_obj(obj, substr_size=30, ignore_fields=None):
 def extract_commands(line: str):
     """Count command names in a shell command string."""
     separators = re.compile(r"""'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\[\s\S]|(?P<separator>\|\||&&|[;|\n])""")
-    commands = {}
+    segments = []
     start = 0
     has_pipe = False
     for match in separators.finditer(line):
         separator = match["separator"]
         if separator is None:
             continue
-        words = line[start:match.start()].split(maxsplit=1)
-        if words:
-            name = words[0]
-            commands[name] = commands.get(name, 0) + 1
+        segments.append(line[start:match.start()])
         start = match.end()
         has_pipe |= separator == "|"
 
-    words = line[start:].split(maxsplit=1)
-    if words:
-        name = words[0]
-        commands[name] = commands.get(name, 0) + 1
+    segments.append(line[start:])
+    commands = {}
+    for segment in segments:
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            continue
+        for word in words:
+            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+                commands[word] = commands.get(word, 0) + 1
+                break
     if has_pipe:
         commands["pipe"] = True
     return commands
