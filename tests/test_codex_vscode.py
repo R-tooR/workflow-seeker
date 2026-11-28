@@ -170,8 +170,9 @@ def test_per_turn_uses_post_end_tokens_and_scopes_cli_flags(tmp_path):
     assert command not in plain
     assert "Shell command counts:" not in plain
     first, second, rest = decorated.split("---\n")
-    assert rest == ""
-    assert "===== SUMMARY =====" not in decorated
+    assert "===== SUMMARY =====" not in plain
+    assert rest.startswith("===== SUMMARY =====\n")
+    assert "Shell command counts: printf: 1" in rest
     assert f"$ {command}" in first
     assert "Shell command counts: printf: 1" in first
     assert command not in second

@@ -50,6 +50,6 @@ elif args.verbose:
         for command in commands:
             print(f"$ {command}")
 
-if args.show_summary and not args.per_turn:
+if args.show_summary:
     print("===== SUMMARY =====")
     print(summarizer.summarize_events(events=events))
