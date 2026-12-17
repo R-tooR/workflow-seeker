@@ -36,6 +36,9 @@ def test_escalated_command_emits_permission_request_only(tmp_path):
     for event, call_id, row in ((events[1], "wrapper", 1), (events[4], "direct", 3)):
         assert event["interactionType"] == "permission"
         assert (event["callId"], event["sourceRow"], event["question"]) == (call_id, row, question)
+    summary = CodexVSCodeSummarizer().summarize_events(events)
+    for raw_input in (source, json.dumps(args)):
+        assert f"Input: {raw_input}\n    Command: pip install pytest" in summary
 
 
 def test_resolver_prefers_active_then_falls_back_to_archive(tmp_path, monkeypatch):

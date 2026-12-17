@@ -1,4 +1,5 @@
 import json
+import re
 from collections import Counter
 
 from session_parser.parser import extract_commands
@@ -25,6 +26,57 @@ def verbose_event(event):
     return visible
 
 
+def _decision(value):
+    if isinstance(value, list):
+        return _decision(value[0]) if len(value) == 1 else None
+    if isinstance(value, dict):
+        return _decision(value.get("kind") or value.get("label") or value.get("id"))
+    word = re.split(r"[\s,.:;_!-]+", str(value).strip().lower(), maxsplit=1)[0]
+    if word in ("yes", "allow", "allowed", "approve", "approved", "accept", "accepted"):
+        return "accepted"
+    if word in ("no", "deny", "denied", "reject", "rejected", "decline", "declined"):
+        return "rejected"
+
+
+def permission_summary(events):
+    requests = []
+    pending = {}
+    for event in events:
+        kind = event["type"]
+        if kind not in ("pending_interaction", "interaction_resolved"):
+            continue
+        key = (event.get("interactionId") or event.get("callId"), event.get("questionIndex"))
+        if kind == "pending_interaction":
+            # Keep non-permission questions in the matching queue as well:
+            # an unkeyed answer to one must not resolve a permission request.
+            raw_input = event.get("input")
+            if raw_input is not None and not isinstance(raw_input, str):
+                raw_input = json.dumps(raw_input, ensure_ascii=False)
+            description = (f"{event.get('question') or 'N/A'}\n"
+                           f"    Input: {raw_input if raw_input is not None else 'N/A'}\n"
+                           f"    Command: {event.get('command') or 'N/A'}")
+            request = {"description": description, "decision": None}
+            pending.setdefault(key, []).append(request)
+            if str(event.get("interactionType")).lower() in ("permission", "approval"):
+                requests.append(request)
+        else:
+            matches = pending.get(key, [])
+            if len(matches) == 1:
+                request = matches.pop()
+                request["decision"] = _decision(event.get("outcome")) or _decision(event.get("selectedOption"))
+
+    yield f"Permission requests: {len(requests)}"
+    unknown = [r for r in requests if r["decision"] is None]
+    for decision in ("accepted", "rejected"):
+        descriptions = [r["description"] for r in requests if r["decision"] == decision]
+        count = "N/A" if unknown and not descriptions else str(len(descriptions))
+        yield f"Permissions {decision}: {count}"
+        yield from (f"  - {description}" for description in descriptions)
+    if unknown:
+        yield "Permissions with outcome N/A:"
+        yield from (f"  - {r['description']}" for r in unknown)
+
+
 def compact_turn_event(event):
     kind = event["type"]
     if kind == "reasoning":
@@ -32,7 +84,8 @@ def compact_turn_event(event):
     fields = ("type", "toolName", "status", "paths", "content")
     visible = {key: event[key] for key in fields if key in event}
     if kind in ("pending_interaction", "interaction_resolved"):
-        for key in ("interactionType", "callId", "questionIndex", "question", "options", "outcome", "selectedOption"):
+        for key in ("interactionType", "callId", "questionIndex", "question", "options", "input", "command",
+                    "outcome", "selectedOption"):
             if key in event:
                 visible[key] = event[key]
     if kind == "token_usage":
@@ -136,6 +189,8 @@ class Summarizer:
                                 if event["type"] == "tool_call")
                 yield f"Recorded tool calls: {sum(tools.values())}"
             yield f"input prompt: {prompt['content'] if prompt else '(unavailable)'}"
+            if summary:
+                yield from permission_summary(turn_events)
             for event in turn_events:
                 if event is prompt or (
                     event["type"] == "user" and any(event["content"] == p["content"] for p in prompts)
@@ -281,6 +336,7 @@ class Summarizer:
             f"Files changed ({len(files_changed)}):",
             *sorted(files_changed),
             *usage_lines,
+            *permission_summary(events),
         ])
 
 

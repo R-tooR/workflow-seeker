@@ -2,6 +2,7 @@ import json
 import sqlite3
 
 from session_parser.opencode import OpenCodeParser
+from session_parser.summarizer import Summarizer
 
 
 def test_question_markers_come_from_structured_answers(tmp_path):
@@ -18,7 +19,7 @@ def test_question_markers_come_from_structured_answers(tmp_path):
             data = {
                 "name": "question", "time": {"ran": 1001},
                 "state": {"status": status, "input": {"questions": [
-                    {"question": "Commit?", "options": [{"label": "Yes"}, {"label": "No"}]},
+                    {"question": "May I run `git status --short`?", "options": [{"label": "Yes"}, {"label": "No"}]},
                 ]}},
             }
             if status == "completed":
@@ -29,8 +30,13 @@ def test_question_markers_come_from_structured_answers(tmp_path):
     asks = [e for e in events if e["type"] == "pending_interaction"]
     reply, = [e for e in events if e["type"] == "interaction_resolved"]
     assert [e["callId"] for e in asks] == ["call_0", "call_1"]
-    assert asks[0]["question"] == "Commit?"
+    assert asks[0]["command"] == "git status --short"
     assert reply["callId"] == asks[0]["callId"]
     assert reply["questionIndex"] == 0
     assert reply["selectedOption"] == ["No"]
     assert reply["timestamp"] > asks[0]["timestamp"]
+    summary = Summarizer().summarize_events(events)
+    assert "Permission requests: 2" in summary
+    assert "Permissions rejected: 1\n  - May I run" in summary
+    assert "Permissions with outcome N/A:\n  - May I run" in summary
+    assert summary.count("    Command: git status --short") == 2

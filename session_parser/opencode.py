@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -110,9 +111,31 @@ class OpenCodeParser(Parser):
         if name == "question":
             answers = state.get("metadata", {}).get("answers") or []
             for index, question in enumerate(args.get("questions") or []):
-                link = {"interactionType": "question", "callId": call_id, "questionIndex": index}
-                markers.append((start, {"type": "pending_interaction", **link,
-                                        "question": question["question"], "options": question.get("options", [])}))
+                # The question tool also collects preferences. Only classify a
+                # confirmation as permission when the form identifies it as such.
+                permission = (
+                    re.search(r"\b(permission|approval|authorization)\b", question.get("header", ""), re.I)
+                    or re.search(r"\b(may I|can I|shall I|should I|do you (allow|approve|authorize))\b"
+                                 r"|^\s*(allow|approve|authorize|proceed|commit)\b", question["question"], re.I)
+                )
+                link = {"interactionType": "permission" if permission else "question",
+                        "callId": call_id, "questionIndex": index}
+                request = {"type": "pending_interaction", **link, "question": question["question"],
+                           "options": question.get("options", [])}
+                if permission:
+                    request["input"] = question
+                    command = question.get("command")
+                    if not isinstance(command, str):
+                        # The question tool normally embeds the requested command
+                        # in the prompt rather than providing a command argument.
+                        quoted = re.search(
+                            r"\b(?:run|execute)\s+(?:the\s+(?:following\s+)?command\s*:?\s*)?"
+                            r"`([^`\n]+)`", question["question"], re.I,
+                        )
+                        command = quoted.group(1) if quoted else None
+                    if command is not None:
+                        request["command"] = command
+                markers.append((start, request))
                 if finished and index < len(answers):
                     markers.append((end, {"type": "interaction_resolved", **link, "outcome": "answered",
                                           "selectedOption": answers[index]}))

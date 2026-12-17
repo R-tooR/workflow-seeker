@@ -113,8 +113,8 @@ class KiroV3CliParser(Parser):
             "tool_result": ("success", "durationMs"),
             "usage_summary": ("promptTurnSummaries", "elapsedTime", "status"),
             "session_event": ("category", "context"), "session_metadata": ("key", "value"),
-            "pending_interaction": ("interactionType", "question", "options"),
-            "interaction_resolved": ("outcome", "selectedOption"),
+            "pending_interaction": ("interactionId", "interactionType", "question", "options", "input", "command"),
+            "interaction_resolved": ("interactionId", "interactionType", "outcome", "selectedOption"),
         }
         if event_type not in fields:
             return None
@@ -209,6 +209,7 @@ class CodexVSCodeParser(Parser):
                         "type": "pending_interaction", "interactionType": "permission",
                         "callId": event["callId"], "questionIndex": index,
                         "question": call.get("justification"), "command": call.get("command"),
+                        "input": payload.get("input", payload.get("arguments")),
                     })
             return markers
         if record_type == "event_msg":
