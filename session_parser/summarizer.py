@@ -31,6 +31,10 @@ def compact_turn_event(event):
         return event
     fields = ("type", "toolName", "status", "paths", "content")
     visible = {key: event[key] for key in fields if key in event}
+    if kind in ("pending_interaction", "interaction_resolved"):
+        for key in ("interactionType", "callId", "questionIndex", "question", "options", "outcome", "selectedOption"):
+            if key in event:
+                visible[key] = event[key]
     if kind == "token_usage":
         for key in ("totals", "lastUsage"):
             if isinstance(event.get(key), dict):

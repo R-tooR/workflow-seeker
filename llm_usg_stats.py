@@ -1,6 +1,8 @@
 import argparse
 import json
+import sqlite3
 
+from session_parser.opencode import OpenCodeParser
 from session_parser.parser import CodexVSCodeParser, KiroV3CliParser
 from session_parser.summarizer import Summarizer, verbose_event
 
@@ -12,7 +14,8 @@ parser = argparse.ArgumentParser(
 parser.add_argument('session_id', help="Session ID or, for Codex, the path to a rollout .jsonl file")
 parser.add_argument('-s', '--show-summary', help="Shows tool activity, timing, and usage metrics", action=argparse.BooleanOptionalAction)
 parser.add_argument('-v', '--verbose', help="Shows parsed events", action=argparse.BooleanOptionalAction)
-parser.add_argument('-t', '--tool', choices=("kiro-cli", "codex-vscode"))
+parsers = {"kiro-cli": KiroV3CliParser, "codex-vscode": CodexVSCodeParser, "opencode": OpenCodeParser}
+parser.add_argument('-t', '--tool', choices=parsers)
 parser.add_argument('--per-turn', action='store_true', help="Shows events and token usage by turn")
 parser.add_argument('--prune-above', type=int, metavar='N',
                     help="Keeps N characters in text previews (default 30, or 100 with --per-turn)")
@@ -20,17 +23,18 @@ parser.add_argument('--prune-above', type=int, metavar='N',
 args = parser.parse_args()
 if args.prune_above is not None and args.prune_above < 0:
     parser.error("--prune-above must be non-negative")
-args.tool = args.tool or ("codex-vscode" if args.per_turn else "kiro-cli")
+if args.tool is None:
+    args.tool = "opencode" if args.session_id.startswith("ses_") else ("codex-vscode" if args.per_turn else "kiro-cli")
 if not args.per_turn:
     print(args.session_id, args.tool)
 
-parser_class = KiroV3CliParser if args.tool == "kiro-cli" else CodexVSCodeParser
+parser_class = parsers[args.tool]
 session_file = args.session_id if args.session_id.endswith(".jsonl") else None
 try:
     events = parser_class(args.session_id, full_session_path=session_file).parse(
         include_prompts=args.per_turn, preview_size=args.prune_above
     )
-except (OSError, ValueError) as exc:
+except (OSError, ValueError, sqlite3.Error) as exc:
     parser.error(str(exc))
 summarizer = Summarizer()
 
