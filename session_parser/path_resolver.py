@@ -29,24 +29,12 @@ class KiroV3PathResolver(PathResolver):
 
     def resolve_session_path(self):
         kiro_cli_nested_path = self.home.joinpath(".kiro").joinpath("sessions")
-        target_dir = f"{self.session_id}"
-        for dirpath, dirnames, filenames in kiro_cli_nested_path.walk(follow_symlinks=False):
-            # Skip the flat `cli` directory: it was already checked above.
-            if dirpath == kiro_cli_nested_path and "cli" in dirnames:
-                dirnames.remove("cli")
-
-            for dirname in dirnames:
-                subdir_path = kiro_cli_nested_path.joinpath(dirname)
-                for dirpath2, dirnames2, filenames2 in subdir_path.walk(follow_symlinks=False):
-                    if target_dir in dirnames2:
-                        target_path = subdir_path.joinpath(target_dir).joinpath("messages.jsonl")
-                        print("================================================================")
-                        print(f"Session info found at {target_path}")
-                        print("================================================================")
-                        return target_path
-
-
-        return FileNotFoundError(f"{self.session_id}.jsonl not found")
+        for directory, subdirs, files in kiro_cli_nested_path.walk():
+            if directory == kiro_cli_nested_path and "cli" in subdirs:
+                subdirs.remove("cli")
+            if directory.name == self.session_id and "messages.jsonl" in files:
+                return directory / "messages.jsonl"
+        raise FileNotFoundError(f"Kiro session {self.session_id} not found under {kiro_cli_nested_path}")
 
 
 class CodexVSCodePathResolver(PathResolver):

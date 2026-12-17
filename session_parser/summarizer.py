@@ -13,7 +13,7 @@ def format_command_counts(commands):
     return ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none"
 
 
-def verbose_codex_event(event):
+def verbose_event(event):
     if event["type"] != "tool_call":
         return event
     visible = {key: value for key, value in event.items() if key not in ("input", "patch")}
@@ -39,87 +39,18 @@ def compact_turn_event(event):
                     if name in event[key]
                 }
     if kind == "tool_call":
-        if event["toolName"] in ("exec_command", "shell_command", "shell"):
-            args = event["args"]
-            visible["command"] = args.get("cmd") or args.get("command")
+        if "command" in event:
+            visible["command"] = event["command"]
         if "toolCalls" in event:
-            visible["toolCalls"] = verbose_codex_event(event)["toolCalls"]
+            visible["toolCalls"] = verbose_event(event)["toolCalls"]
     return visible
 
 
 class Summarizer:
-    def __init__(self):
-        pass
-
-    def summarize_events(self, events):
-        raise NotImplementedError("abstract method")
-
-"""
-Basis of evaluation, that skill was loaded.
-{"id":"toolu_bdrk_01ChAqCW7PLTFsEbxFShRwqc-call","timestamp":"2026-09-08T13:50:50.702Z","payload":{"type":"tool_call","toolCallId":"toolu_bdrk_01ChAqCW7PLTFsEbxFShRwqc","toolName":"disclose_context","args":{"name":"pinot-new-table"},"status":"completed","kind":"other","executionId":"18cb31a5-2de8-479d-a958-8c0af3bed9fc","actionType":"disclose_context","title":"Loaded skill: pinot-new-table","_meta":{"kiro":{"agentMode":"vibe","toolOrigin":"acp","toolId":"disclose_context","disclosedContext":{"type":"skill","displayName":"pinot-new-table","uri":"file:///Users/abugaj/IdeaProjects/data-k8s-apps/.kiro/skills/pinot-new-table/SKILL.md"}}}}}
-
-To get cwd: get session.json in the directory: session.json (the canonical metadata file) — workspacePaths and rootPaths both list /Users/abugaj/IdeaProjects/data-k8s-apps.
-
-Flow analysis: adding a number to tool, bash, read, write, reasoning, timeElapsed for each (?)
-"""
-
-class KiroV3Summarizer(Summarizer):
-    def shell_commands(self, events):
-        for event in events:
-            if event["type"] == "tool_call" and event["toolName"] == "execute_bash":
-                yield event["args"]["command"]
-
-    def summarize_events(self, events):
-        tools_used = []
-        bash_used = list(self.shell_commands(events))
-        files_read = []
-        files_written = []
-        reasoning_steps_no = 0
-        context_usg = []
-        credits_used = []
-        time_elapsed = []
-
-
-        assert type(events) == list
-        for event in events:
-            assert type(event) == dict
-            if event["type"] == "tool_call":
-                if event["toolName"] == "read_file":
-                    files_read.append(event["args"]["path"])
-                if event["toolName"] == "fs_write" or event["toolName"] == "str_replace":
-                    files_written.append(event["args"]["path"])
-            if event["type"] == "assistant" and event["operationType"] == "Reasoning":
-                reasoning_steps_no += 1
-            if event["type"] == "session_metadata" and event["key"] == "contextUsage":
-                context_usg.append(event["value"]["usagePercentage"])
-            if event["type"] == "usage_summary":
-                for execution in event["promptTurnSummaries"]:
-                    credits_used.append(execution["usage"])
-                    tools_used.extend(execution["usedTools"])
-                time_elapsed.append(event["elapsedTime"])
-
-        return (f"""
-Bash command counts: {format_command_counts(bash_used)}
-
-Files read:
-{chr(10).join(files_read)}
-
-Files written/modified:
-{chr(10).join(files_written)}
-
-Time elapsed: {sum(time_elapsed)} ms, Credits: {sum(credits_used)}, Reasoning steps: {reasoning_steps_no}
-Unique tools used: {set(tools_used)}, Total tools used: {len(tools_used)}
-Total bash calls: {len(bash_used)}, Total files read: {len(files_read)}, Total files written/modified: {len(set(files_written))}
-Context usage: {[round(l, 2) for l in context_usg]}
-        """)
-
-
-class CodexVSCodeSummarizer(Summarizer):
     def _turns(self, events):
         latest = {}
         turn = None
-        for entry in events:
-            _, _, event = entry
+        for event in events:
             kind = event["type"]
             if kind == "turn_start":
                 if turn is not None:
@@ -146,7 +77,7 @@ class CodexVSCodeSummarizer(Summarizer):
                 turn["after"] = totals
             if kind == "turn_end":
                 turn["end"] = event
-            turn["events"].append(entry)
+            turn["events"].append(event)
 
         if turn is not None:
             yield turn
@@ -154,9 +85,9 @@ class CodexVSCodeSummarizer(Summarizer):
     def summarize_turns(self, events, *, verbose=False, summary=False):
         for number, turn in enumerate(self._turns(events), start=1):
             turn_events = turn["events"]
-            prompts = [event for _, _, event in turn_events if event["type"] == "input_prompt"]
+            prompts = [event for event in turn_events if event["type"] == "input_prompt"]
             if not prompts:
-                prompts = [event for _, _, event in turn_events if event["type"] == "user"]
+                prompts = [event for event in turn_events if event["type"] == "user"]
             prompt = prompts[0] if prompts else None
             before, after = turn["before"], turn["after"]
 
@@ -197,17 +128,17 @@ class CodexVSCodeSummarizer(Summarizer):
             )
             if summary:
                 yield f"Shell command counts: {format_command_counts(self.shell_commands(turn_events))}"
-                tools = Counter(event["toolName"] for _, _, event in turn_events
+                tools = Counter(event["toolName"] for event in turn_events
                                 if event["type"] == "tool_call")
                 yield f"Recorded tool calls: {sum(tools.values())}"
             yield f"input prompt: {prompt['content'] if prompt else '(unavailable)'}"
-            for _, _, event in turn_events:
+            for event in turn_events:
                 if event is prompt or (
                     event["type"] == "user" and any(event["content"] == p["content"] for p in prompts)
                 ):
                     continue
                 if verbose:
-                    visible = verbose_codex_event(event)
+                    visible = verbose_event(event)
                 else:
                     visible = compact_turn_event(event)
                 yield json.dumps(visible, ensure_ascii=False)
@@ -218,23 +149,15 @@ class CodexVSCodeSummarizer(Summarizer):
             yield "---"
 
     def shell_commands(self, events):
-        for _, _, event in events:
-            if event["type"] != "tool_call":
-                continue
-            args = event["args"]
-            command = args.get("cmd") or args.get("command")
-            if event["toolName"] in ("exec_command", "shell_command", "shell") and isinstance(command, str):
-                yield command
-            for call in event.get("toolCalls", ()):
-                if call["toolName"] == "exec_command":
-                    yield call["command"]
+        for event in events:
+            yield from event.get("commands", ())
 
     def token_usage_history(self, events):
         """Return chronological token snapshots with the recorded context window."""
         history = []
         context_window = None
         model = None
-        for _, _, event in events:
+        for event in events:
             if event.get("contextWindow") is not None:
                 context_window = event["contextWindow"]
             if event["type"] == "turn_context":
@@ -280,7 +203,7 @@ class CodexVSCodeSummarizer(Summarizer):
         turns = Counter()
         durations = []
 
-        for _, _, event in events:
+        for event in events:
             event_type = event["type"]
             if event.get("contextWindow") is not None:
                 context_window = event["contextWindow"]
@@ -301,10 +224,25 @@ class CodexVSCodeSummarizer(Summarizer):
             elif event_type == "tool_call":
                 name = event["toolName"]
                 tools_used[name] += 1
-                args = event["args"]
-                if name == "read_file" and isinstance(args.get("path"), str):
-                    files_read.append(args["path"])
+                if "readPath" in event:
+                    files_read.append(event["readPath"])
+                if "writePath" in event:
+                    files_changed.add(event["writePath"])
 
+        usage = [event for event in events if event["type"] == "usage_summary"]
+        usage_lines = []
+        if usage:
+            reported = Counter(tool for event in usage for tool in event["reportedTools"])
+            credits = [event["credits"] for event in usage if "credits" in event]
+            if credits:
+                usage_lines.append(f"Credits: {sum(credits)}")
+            usage_lines.append(f"Reported tools used: {dict(reported)}")
+            elapsed = [event['durationMs'] for event in usage if event.get('durationMs') is not None]
+            if elapsed:
+                usage_lines.append(f"Time elapsed: {sum(elapsed)} ms")
+        percentages = [round(e['contextUsagePercent'], 2) for e in events if e.get('contextUsagePercent') is not None]
+        if percentages:
+            usage_lines.append(f"Context usage: {percentages}")
         tool_counts = ", ".join(f"{name} ({count})" for name, count in sorted(tools_used.items()))
         token_counts = ", ".join(
             f"{label}: {token_totals[key]}" for key, label in (
@@ -321,7 +259,10 @@ class CodexVSCodeSummarizer(Summarizer):
         return "\n".join([
             f"Workspace: {cwd or 'unavailable'}",
             f"Models: {', '.join(models) or 'unavailable'}",
-            f"Turns: {turns['completed']} completed, {turns['aborted']} aborted",
+            "Turns: " + ", ".join(
+                f"{turns[status]} {status}"
+                for status in dict.fromkeys(["completed", "aborted", *turns])
+            ),
             f"Turn time: {elapsed}",
             f"Reasoning records: {reasoning_steps}",
             f"Tokens: {token_counts or 'unavailable'}",
@@ -335,5 +276,10 @@ class CodexVSCodeSummarizer(Summarizer):
             *files_read,
             f"Files changed ({len(files_changed)}):",
             *sorted(files_changed),
+            *usage_lines,
         ])
 
+
+# Legacy import names share the same marker consumer.
+KiroV3Summarizer = CodexVSCodeSummarizer = Summarizer
+verbose_codex_event = verbose_event

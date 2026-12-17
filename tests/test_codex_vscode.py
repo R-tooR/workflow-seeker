@@ -1,7 +1,6 @@
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -110,9 +109,9 @@ def test_code_mode_commands_and_patch_are_separated_in_verbose_output(tmp_path):
         "type": "response_item",
         "payload": {"type": "custom_tool_call", "name": "exec", "input": source},
     }), encoding="utf-8")
-    (row_number, event_datetime, event), = CodexVSCodeParser(SESSION_ID, full_session_path=rollout).parse()
-    assert row_number == 2
-    assert event_datetime == datetime(2026, 11, 28, 16, 14, 1, 123000, tzinfo=timezone.utc)
+    event, = CodexVSCodeParser(SESSION_ID, full_session_path=rollout).parse()
+    assert event["sourceRow"] == 2
+    assert event["timestamp"] == "2026-11-28T16:14:01.123Z"
     assert event["toolCalls"] == [
         {"toolName": "exec_command", "command": "pwd\nls"},
         {"toolName": "apply_patch", "patch": patch},

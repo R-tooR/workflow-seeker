@@ -1,7 +1,6 @@
 import json
 import re
 import shlex
-from datetime import datetime
 from pathlib import Path
 
 from session_parser.path_resolver import CodexVSCodePathResolver, KiroV3PathResolver
@@ -55,139 +54,106 @@ class Parser:
     def __init__(self, session_id):
         self.session_id = session_id
 
-    def parse(self):
-        return "abstraction. not implemented"
+    def parse(self, *, include_prompts=False, preview_size=None):
+        """Return marker dictionaries in source order.
 
-
-class KiroV3CliParser(Parser):
-    def __init__(self, session_id):
-        super().__init__(session_id)
-        self.session_details = KiroV3PathResolver(session_id).resolve_session_path()
-
-    def parse(self, *, preview_size=30):
-        """Extract events from the session's messages.jsonl file.
-
-        Each line is a JSON object whose ``payload`` holds the event data.
-        Returns a list of dicts with the keys: ``type``, ``toolName``,
-        ``toolResult`` and ``args``. Keys absent from a given event are
-        returned as ``None``.
+        Each marker has a type, a one-based sourceRow, and the recorded timestamp
+        string (None if absent). A tool_call has a toolName and an ordered
+        commands list, including commands inside wrapper calls. Explicit file
+        accesses carry readPath or writePath; file_change carries changed paths.
+        Token snapshots (token_usage) and billed usage (usage_summary) measure
+        different things. Consumers should only aggregate measurements present.
         """
+        if preview_size is None:
+            preview_size = 100 if include_prompts else 30
         events = []
-        with open(self.session_details, "r") as details:
-            for line in details:
-                line = line.strip()
-                if not line:
-                    continue
-
+        with self.session_details.open(encoding="utf-8") as details:
+            for row_number, line in enumerate(details, start=1):
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
-                    # Skip malformed lines rather than aborting the whole parse.
                     continue
-
-                payload = record.get("payload", {})
-
-                # The event ``type`` lives inside ``payload``, not at the
-                # top level of the record.
-                event_type = payload.get("type")
-
-                if event_type in ["turn_start"]:
+                if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
                     continue
-                elif event_type == "user":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "content": substr_and_length(payload.get("content"), preview_size),
-                            "images": substr_and_length(payload.get("images"), preview_size),
-                            "documents": substr_and_length(payload.get("documents"), preview_size),
-                        }
-                    )
-                elif event_type == "steering_inclusion":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "documents": substr_and_length(payload.get("documents"), preview_size),
-                        }
-                    )
-                elif event_type == "usage_summary":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "promptTurnSummaries": payload.get("promptTurnSummaries"),
-                            "elapsedTime": payload.get("elapsedTime"),
-                            "status": payload.get("status"),
-                        }
-                    )
-                elif event_type == "session_event":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "category": payload.get("category"),
-                            "context": payload.get("context"),
-                        }
-                    )
-                elif event_type == "turn_end":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "stopReason": payload.get("stopReason"),
-                        }
-                    )
-                elif event_type == "assistant":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "content": substr_and_length(payload.get("content"), preview_size),
-                            "operationType": payload.get("operationType"),
-                        }
-                    )
-                elif event_type == "session_metadata":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "key": payload.get("key"),
-                            "value": payload.get("value"),
-                        }
-                    )
-                elif event_type == "pending_interaction":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "interactionType": payload.get("interactionType"),
-                            "question": payload.get("question"),
-                            "options": payload.get("options"),
-                        }
-                    )
-                elif event_type == "interaction_resolved":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "outcome": payload.get("outcome"),
-                            "selectedOption": payload.get("selectedOption"),
-                        }
-                    )
-                elif event_type == "tool_call":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "toolName": payload.get("toolName"),
-                            "args": substr_for_obj(payload.get("args"), preview_size, ignore_fields=["command", "path"]),
-                            "status": payload.get("status"),
-                            "kind": payload.get("kind"),
-                            "actionType": payload.get("actionType"),
-                        }
-                    )
-                elif event_type == "tool_result":
-                    events.append(
-                        {
-                            "type": event_type,
-                            "content": substr_and_length(payload.get("content"), preview_size),
-                            "success": payload.get("success"),
-                            "durationMs": payload.get("durationMs"),
-                        }
-                    )
-
+                payload = record["payload"]
+                event = self._parse_record(payload, record.get("type"), include_prompts, preview_size)
+                if event is not None:
+                    if include_prompts and payload.get("turn_id"):
+                        event["turnId"] = payload["turn_id"]
+                    if event["type"] == "tool_call":
+                        commands = [event["command"]] if "command" in event else []
+                        commands.extend(call["command"] for call in event.get("toolCalls", ()) if "command" in call)
+                        event["commands"] = commands
+                    event["timestamp"] = record.get("timestamp")
+                    event["sourceRow"] = row_number
+                    events.append(event)
         return events
+
+    def _parse_record(self, payload, record_type, include_prompts, preview_size):
+        raise NotImplementedError
+
+
+class KiroV3CliParser(Parser):
+    def __init__(self, session_id, full_session_path=None):
+        super().__init__(session_id)
+        self.session_details = (Path(full_session_path) if full_session_path is not None
+                                else KiroV3PathResolver(session_id).resolve_session_path())
+        if self.session_details.is_dir():
+            self.session_details /= "messages.jsonl"
+
+    def _parse_record(self, payload, record_type, include_prompts, preview_size):
+        event_type = payload.get("type")
+
+        fields = {
+            "turn_start": (), "turn_end": ("stopReason",), "user": (),
+            "assistant": ("operationType",), "steering_inclusion": (),
+            "tool_call": ("toolName", "status", "kind", "actionType"),
+            "tool_result": ("success", "durationMs"),
+            "usage_summary": ("promptTurnSummaries", "elapsedTime", "status"),
+            "session_event": ("category", "context"), "session_metadata": ("key", "value"),
+            "pending_interaction": ("interactionType", "question", "options"),
+            "interaction_resolved": ("outcome", "selectedOption"),
+        }
+        if event_type not in fields:
+            return None
+        event = {"type": event_type}
+        event.update({field: payload[field] for field in fields[event_type] if field in payload})
+        if event_type in ("user", "assistant", "tool_result"):
+            content = payload.get("content")
+            event["content"] = (content if include_prompts and event_type == "user"
+                                else substr_and_length(content, preview_size))
+        if event_type in ("user", "steering_inclusion"):
+            event["documents"] = substr_and_length(payload.get("documents"), preview_size)
+        if event_type == "user":
+            event["images"] = substr_and_length(payload.get("images"), preview_size)
+        elif event_type == "assistant" and payload.get("operationType") == "Reasoning":
+            event["type"] = "reasoning"
+        elif event_type == "turn_end":
+            reason = payload.get("stopReason")
+            event["status"] = {"end_turn": "completed", "cancelled": "aborted"}.get(reason, reason or "unknown")
+        elif event_type == "session_metadata" and payload.get("key") == "contextUsage":
+            event["contextUsagePercent"] = (payload.get("value") or {}).get("usagePercentage")
+        elif event_type == "usage_summary":
+            executions = payload.get("promptTurnSummaries") or []
+            credits = [e["usage"] for e in executions if e.get("usage") is not None]
+            if credits:
+                event["credits"] = sum(credits)
+            event["reportedTools"] = [tool for e in executions for tool in e.get("usedTools") or []]
+            event["durationMs"] = payload.get("elapsedTime")
+        elif event_type == "tool_call":
+            args = payload.get("args") or {}
+            event["args"] = substr_for_obj(args, preview_size, ["command", "path"])
+            name = payload.get("toolName")
+            if name == "execute_bash" and isinstance(args.get("command"), str):
+                event["command"] = args["command"]
+            if isinstance(args.get("path"), str):
+                if name == "read_file":
+                    event["readPath"] = args["path"]
+                elif name in ("str_replace", "fs_write"):
+                    event["writePath"] = args["path"]
+        if payload.get("toolCallId"):
+            event["callId"] = payload["toolCallId"]
+        return event
 
 
 _JS_STRING = r"""(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)"""
@@ -228,33 +194,6 @@ class CodexVSCodeParser(Parser):
             Path(full_session_path).expanduser() if full_session_path is not None
             else CodexVSCodePathResolver(session_id).resolve_session_path()
         )
-
-    def parse(self, *, include_prompts=False, preview_size=None):
-        """Return (one-based source row, datetime or None, event) tuples."""
-        if preview_size is None:
-            preview_size = 100 if include_prompts else 30
-        events = []
-        with self.session_details.open(encoding="utf-8") as details:
-            for row_number, line in enumerate(details, start=1):
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
-                    continue
-                payload = record["payload"]
-                event = self._parse_record(payload, record.get("type"), include_prompts, preview_size)
-                if event is not None:
-                    if include_prompts and payload.get("turn_id"):
-                        event["turnId"] = payload["turn_id"]
-                    timestamp = record.get("timestamp")
-                    event["timestamp"] = timestamp
-                    try:
-                        event_datetime = datetime.fromisoformat(timestamp)
-                    except (TypeError, ValueError):
-                        event_datetime = None
-                    events.append((row_number, event_datetime, event))
-        return events
 
     def _parse_record(self, payload, record_type, include_prompts, preview_size):
         if record_type == "response_item":
@@ -309,6 +248,13 @@ class CodexVSCodeParser(Parser):
                 "args": substr_for_obj(args, preview_size, ignore_fields=["command", "cmd", "path"])
                 if isinstance(args, dict) else {},
             }
+            args = event["args"]
+            if event["toolName"] in ("exec_command", "shell_command", "shell"):
+                command = args.get("cmd") or args.get("command")
+                if isinstance(command, str):
+                    event["command"] = command
+            if event["toolName"] == "read_file" and isinstance(args.get("path"), str):
+                event["readPath"] = args["path"]
             if isinstance(payload.get("input"), str):
                 event["input"] = payload["input"]
                 if event["toolName"] == "exec":
