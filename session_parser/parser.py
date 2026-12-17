@@ -76,8 +76,10 @@ class Parser:
                 if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
                     continue
                 payload = record["payload"]
-                event = self._parse_record(payload, record.get("type"), include_prompts, preview_size)
-                if event is not None:
+                parsed = self._parse_record(payload, record.get("type"), include_prompts, preview_size)
+                if parsed is None:
+                    continue
+                for event in parsed if isinstance(parsed, list) else [parsed]:
                     if include_prompts and payload.get("turn_id"):
                         event["turnId"] = payload["turn_id"]
                     if event["type"] == "tool_call":
@@ -157,10 +159,10 @@ class KiroV3CliParser(Parser):
 
 
 _JS_STRING = r"""(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)"""
+_JS_TOKEN = re.compile(rf"{_JS_STRING}|//[^\r\n]*|/\*[\s\S]*?\*/|[\w$]+|[^\s]")
 _CODE_MODE_CALL = re.compile(
     r"\btools\s*\.\s*(?:"
-    r"exec_command\s*\(\s*\{\s*(?:cmd|'cmd'|\"cmd\")\s*:\s*"
-    rf"(?P<command>{_JS_STRING})\s*(?=[,}}])"
+    r"exec_command\s*\(\s*(?P<object>\{)"
     r"|apply_patch\s*\(\s*"
     rf"(?P<patch>{_JS_STRING})\s*(?=[,)])"
     rf")|//[^\r\n]*|/\*[\s\S]*?\*/|{_JS_STRING}"
@@ -197,7 +199,18 @@ class CodexVSCodeParser(Parser):
 
     def _parse_record(self, payload, record_type, include_prompts, preview_size):
         if record_type == "response_item":
-            return self._parse_response_item(payload, include_prompts, preview_size)
+            event = self._parse_response_item(payload, include_prompts, preview_size)
+            if not event or event["type"] != "tool_call":
+                return event
+            markers = [event]
+            for index, call in enumerate(event.get("toolCalls", [event])):
+                if call.get("sandbox_permissions") == "require_escalated":
+                    markers.append({
+                        "type": "pending_interaction", "interactionType": "permission",
+                        "callId": event["callId"], "questionIndex": index,
+                        "question": call.get("justification"), "command": call.get("command"),
+                    })
+            return markers
         if record_type == "event_msg":
             if include_prompts and payload.get("type") == "user_message":
                 return {"type": "input_prompt", "content": payload.get("message") or ""}
@@ -248,12 +261,14 @@ class CodexVSCodeParser(Parser):
                 "args": substr_for_obj(args, preview_size, ignore_fields=["command", "cmd", "path"])
                 if isinstance(args, dict) else {},
             }
-            args = event["args"]
             if event["toolName"] in ("exec_command", "shell_command", "shell"):
+                args = args if isinstance(args, dict) else {}
+                if args.get("sandbox_permissions") == "require_escalated":
+                    event.update(sandbox_permissions="require_escalated", justification=args.get("justification"))
                 command = args.get("cmd") or args.get("command")
                 if isinstance(command, str):
                     event["command"] = command
-            if event["toolName"] == "read_file" and isinstance(args.get("path"), str):
+            if event["toolName"] == "read_file" and isinstance(args, dict) and isinstance(args.get("path"), str):
                 event["readPath"] = args["path"]
             if isinstance(payload.get("input"), str):
                 event["input"] = payload["input"]
@@ -272,15 +287,45 @@ class CodexVSCodeParser(Parser):
     def _parse_code_mode_calls(self, source):
         calls = []
         for match in _CODE_MODE_CALL.finditer(source):
-            if match["command"] is not None:
-                command = _js_literal_value(match["command"])
-                if command is not None:
-                    calls.append({"toolName": "exec_command", "command": command})
+            if match["object"] is not None:
+                fields = self._static_exec_fields(source, match.end())
+                call = {"toolName": "exec_command"}
+                if "cmd" in fields:
+                    call["command"] = fields["cmd"]
+                if fields.get("sandbox_permissions") == "require_escalated":
+                    call.update(sandbox_permissions="require_escalated", justification=fields.get("justification"))
+                if len(call) > 1:
+                    calls.append(call)
             elif match["patch"] is not None:
                 patch = _js_literal_value(match["patch"])
                 if patch is not None:
                     calls.append({"toolName": "apply_patch", "patch": patch})
         return calls
+
+    @staticmethod
+    def _static_exec_fields(source, start):
+        """Read top-level literal string properties without evaluating wrapper code."""
+        fields = {}
+        property_tokens = []
+        depth = 0
+        for match in _JS_TOKEN.finditer(source, start):
+            token = match[0]
+            if token.startswith(("//", "/*")):
+                continue
+            if depth == 0 and token in (",", "}"):
+                if len(property_tokens) == 3 and property_tokens[1] == ":":
+                    key, _, literal = property_tokens
+                    if literal.startswith(("'", '"', "`")):
+                        value = _js_literal_value(literal)
+                        if value is not None:
+                            fields[key.strip("'\"")] = value
+                if token == "}":
+                    break
+                property_tokens.clear()
+            else:
+                property_tokens.append(token)
+                depth += int(token in ("{", "[", "(")) - int(token in ("}", "]", ")"))
+        return fields
 
     def _parse_event(self, payload):
         event_type = payload.get("type")

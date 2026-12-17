@@ -14,6 +14,30 @@ SESSION_ID = "00000000-0000-0000-0000-000000000001"
 ROLLOUT = f"rollout-2026-11-28T17-14-01-{SESSION_ID}.jsonl"
 
 
+def test_escalated_command_emits_permission_request_only(tmp_path):
+    question = "Allow installing pytest in a temporary directory?"
+    args = {"justification": question, "sandbox_permissions": "require_escalated", "cmd": "pip install pytest"}
+    source = (
+        'tools.exec_command({cmd:"echo sandbox_permissions:require_escalated"});'
+        f"tools.exec_command({json.dumps(args)})"
+    )
+    records = [
+        {"type": "custom_tool_call", "name": "exec", "call_id": "wrapper", "input": source},
+        {"type": "custom_tool_call_output", "call_id": "wrapper", "output": "Script completed"},
+        {"type": "function_call", "name": "exec_command", "call_id": "direct", "arguments": json.dumps(args)},
+    ]
+    path = tmp_path / ROLLOUT
+    path.write_text("\n".join(json.dumps({"type": "response_item", "payload": r}) for r in records))
+    events = CodexVSCodeParser(SESSION_ID, path).parse(preview_size=1)
+    assert [e["type"] for e in events] == [
+        "tool_call", "pending_interaction", "tool_result", "tool_call", "pending_interaction",
+    ]
+    assert events[0]["commands"] == ["echo sandbox_permissions:require_escalated", "pip install pytest"]
+    for event, call_id, row in ((events[1], "wrapper", 1), (events[4], "direct", 3)):
+        assert event["interactionType"] == "permission"
+        assert (event["callId"], event["sourceRow"], event["question"]) == (call_id, row, question)
+
+
 def test_resolver_prefers_active_then_falls_back_to_archive(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     archive = tmp_path / "archived_sessions" / ROLLOUT
