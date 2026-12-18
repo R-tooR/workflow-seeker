@@ -21,8 +21,43 @@ def substr_for_obj(obj, substr_size=30, ignore_fields=None):
         obj = {k: substr_and_length(v, substr_size=substr_size) if k not in ignore_fields else v for k, v in obj.items()}
     return obj
 
+def _without_heredoc_bodies(line):
+    """Remove shell heredoc contents while preserving the command lines."""
+    token = re.compile(
+        r"""'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\[\s\S]"""
+        r"""|(?P<heredoc>(?<!<)<<-?(?!<)[ \t]*(?P<delimiter>"""
+        r"""(?:'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\[^\n]|[^\s;|&<>'"\\])+))"""
+        r"""|(?P<newline>\n)"""
+    )
+    pending = []
+    pieces = []
+    pos = 0
+    while match := token.search(line, pos):
+        pieces.append(line[pos:match.end()])
+        pos = match.end()
+        if match["heredoc"]:
+            try:
+                delimiter = shlex.split(match["delimiter"])[0]
+            except (ValueError, IndexError):
+                continue
+            pending.append((delimiter, match["heredoc"].startswith("<<-")))
+        elif match["newline"] and pending:
+            for delimiter, strip_tabs in pending:
+                while pos < len(line):
+                    end = line.find("\n", pos)
+                    end = len(line) if end < 0 else end
+                    body_line = line[pos:end]
+                    pos = min(end + 1, len(line))
+                    if (body_line.lstrip("\t") if strip_tabs else body_line) == delimiter:
+                        break
+            pending.clear()
+    pieces.append(line[pos:])
+    return "".join(pieces)
+
+
 def extract_commands(line: str):
     """Count command names in a shell command string."""
+    line = _without_heredoc_bodies(line)
     separators = re.compile(r"""'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\[\s\S]|(?P<separator>\|\||&&|[;|\n])""")
     segments = []
     start = 0

@@ -27,6 +27,19 @@ class TestCommands:
     def test_extract_commands(self, line, expected):
         assert extract_commands(line) == expected
 
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("cat <<EOF\nnot | a; command\nEOF\necho done", {"cat": 1, "echo": 1}),
+    ("cat <<'EOF' | wc -l\nignored | body\nEOF\npwd", {"cat": 1, "wc": 1, "pwd": 1, "pipe": True}),
+    ("cat <<-EOF\n\tignored\n\tEOF\nls", {"cat": 1, "ls": 1}),
+    ("cat <<A <<\"B\"\nfirst\nA\nsecond\nB\npwd", {"cat": 1, "pwd": 1}),
+    ("echo '<<EOF'\nls", {"echo": 1, "ls": 1}),
+    ("cat <<<word\nls", {"cat": 1, "ls": 1}),
+    ("cat <<EOF\nunfinished | content", {"cat": 1}),
+])
+def test_heredocs(line, expected):
+    assert extract_commands(line) == expected
+
 '''
 cat /home/artur/.codex/skills/.system/openai-docs/SKILL.md
 printf 'CODEX_HOME=%s\n' "${CODEX_HOME:-<unset>}"
