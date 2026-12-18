@@ -259,7 +259,7 @@ class CodexVSCodeParser(Parser):
                 "contextWindow": payload.get("context_window"),
             }
         if record_type == "turn_context":
-            return {"type": "turn_context", "model": payload.get("model")}
+            return {"type": "turn_context", "model": payload.get("model"), "reasoning": payload.get("effort")}
         if record_type == "token_usage_record" and isinstance(payload.get("thread_token_usage"), dict):
             return {
                 "type": "token_usage",

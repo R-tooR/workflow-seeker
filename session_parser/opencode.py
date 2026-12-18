@@ -58,9 +58,11 @@ class OpenCodeParser(Parser):
                     markers.append((created, end))
                     turn_start = None
                 elif kind == "assistant":
-                    model = data.get("model", {}).get("id")
+                    model_data = data.get("model") or {}
+                    model = model_data.get("id")
                     if model:
-                        markers.append((created, {"type": "turn_context", "model": model}))
+                        markers.append((created, {"type": "turn_context", "model": model,
+                                                  "reasoning": model_data.get("variant")}))
                     tokens = data.get("tokens")
                     completed = data.get("time", {}).get("completed")
                     if tokens and completed is not None:

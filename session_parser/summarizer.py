@@ -1,8 +1,19 @@
 import json
 import re
 from collections import Counter
+from datetime import datetime
 
 from session_parser.parser import extract_commands
+
+
+TOKEN_FIELDS = {
+    "totalTokens": "total_tokens",
+    "inputTokens": "input_tokens",
+    "cachedInputTokens": "cached_input_tokens",
+    "cacheWriteInputTokens": "cache_write_input_tokens",
+    "outputTokens": "output_tokens",
+    "reasoningOutputTokens": "reasoning_output_tokens",
+}
 
 
 def command_counts(commands):
@@ -16,6 +27,18 @@ def command_counts(commands):
 
 def format_command_counts(commands):
     return ", ".join(f"{name}: {count}" for name, count in command_counts(commands).items()) or "none"
+
+
+def timestamp_ms(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if timestamp.utcoffset() is None:
+            return None
+        return int(timestamp.timestamp() * 1000)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def verbose_event(event):
@@ -121,14 +144,14 @@ class Summarizer:
         current = None
         previous_context = None
         current_model = None
-        previous_tokens = 0
+        previous_tokens = None
         for event in events:
             if event["type"] == "turn_start":
                 current = {"events": [], "contextBefore": previous_context, "model": current_model,
-                           "tokensBefore": previous_tokens}
+                           "tokensBefore": previous_tokens, "startTime": event.get("timestamp")}
                 turns.append(current)
             if event["type"] == "turn_context" and event.get("model"):
-                current_model = event["model"]
+                current_model = {"name": event["model"], "reasoning": event.get("reasoning")}
                 if current is not None:
                     current["model"] = current_model
             if current is not None:
@@ -136,7 +159,7 @@ class Summarizer:
             if event.get("contextUsagePercent") is not None:
                 previous_context = event["contextUsagePercent"]
             if event["type"] == "token_usage" and event.get("totals"):
-                previous_tokens = event["totals"].get("total_tokens")
+                previous_tokens = event["totals"]
 
         def permissions(group):
             ids = {id(event) for event in group}
@@ -182,35 +205,46 @@ class Summarizer:
             contexts = [e["contextUsagePercent"] for e in group if e.get("contextUsagePercent") is not None]
             before = turn["contextBefore"]
             change = contexts[-1] - before if contexts and before is not None else None
-            token_totals = [e["totals"]["total_tokens"] for e in group
-                            if e["type"] == "token_usage" and e.get("totals")
-                            and e["totals"].get("total_tokens") is not None]
+            token_totals = [e["totals"] for e in group if e["type"] == "token_usage" and e.get("totals")]
             token_before = turn["tokensBefore"]
-            token_increase = token_totals[-1] - token_before if token_totals and token_before is not None else None
+            token_after = token_totals[-1] if token_totals else {}
+            token_increase = {}
+            for name, key in TOKEN_FIELDS.items():
+                after = token_after.get(key)
+                before = 0 if token_before is None else token_before.get(key)
+                token_increase[name] = after - before if after is not None and before is not None else None
             prompt = next((e.get("content") for e in group if e["type"] == "input_prompt"), None)
             if prompt is None:
                 prompt = next((e.get("content") for e in group if e["type"] == "user"), None)
             turn_results.append({
-                "model": turn["model"], "input_prompt": prompt,
+                "model": turn["model"], "input_prompt": prompt, "startTime": turn["startTime"],
+                "startTimeMs": timestamp_ms(turn["startTime"]),
                 "contextIncrease": round(change, 2) if change is not None else None,
                 "timeElapsedMs": duration(group), "tokenUsageIncrease": token_increase,
                 **activity(group), "permissions": permissions(group),
             })
 
-        models = list(dict.fromkeys(e["model"] for e in events
-                                    if e["type"] == "turn_context" and e.get("model")))
+        models = []
+        for event in events:
+            if event["type"] == "turn_context" and event.get("model"):
+                model = {"name": event["model"], "reasoning": event.get("reasoning")}
+                if model not in models:
+                    models.append(model)
         contexts = [e["contextUsagePercent"] for e in events if e.get("contextUsagePercent") is not None]
         token_history = self.token_usage_history(events)
-        total_tokens = token_history[-1]["totals"].get("total_tokens") if token_history else None
+        token_totals = token_history[-1]["totals"] if token_history else {}
+        usage_tokens = {name: token_totals.get(key) for name, key in TOKEN_FIELDS.items()}
         durations = [turn["timeElapsedMs"] for turn in turn_results if turn["timeElapsedMs"] is not None]
         summary_permissions = permissions(events)
         summary_permissions.pop("exactPermissions")
         return {
             "summary": {
                 "models": models, "turns": len(turns),
+                "startTime": turns[0]["startTime"] if turns else None,
+                "startTimeMs": timestamp_ms(turns[0]["startTime"]) if turns else None,
                 "contextUsage": contexts[-1] if contexts else None,
                 "timeElapsedMs": sum(durations) if durations else duration(events),
-                "usageTokens": total_tokens, **activity(events), "permissions": summary_permissions,
+                "usageTokens": usage_tokens, **activity(events), "permissions": summary_permissions,
             },
             "turns": turn_results,
         }
