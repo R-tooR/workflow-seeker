@@ -10,6 +10,8 @@ document to stdout, even when text-output flags are also present. Errors go to
 stderr.
 
 The document contains session-wide `summary` and per-turn `turns` entries.
+Use `--json-briefing` instead to output the same document without `turns`.
+If both JSON flags are supplied, the briefing form takes precedence.
 `contextUsage` is the latest recorded context percentage, and `contextIncrease`
 is the difference from the preceding recorded percentage. `usage` and
 `usageIncrease` are recorded billed credits, not token counts. A missing numeric

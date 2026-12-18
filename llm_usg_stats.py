@@ -18,6 +18,7 @@ parsers = {"kiro-cli": KiroV3CliParser, "codex-vscode": CodexVSCodeParser, "open
 parser.add_argument('-t', '--tool', choices=parsers)
 parser.add_argument('--per-turn', action='store_true', help="Shows events and token usage by turn")
 parser.add_argument('--json-summary', action='store_true', help="Print only the structured JSON summary")
+parser.add_argument('--json-briefing', action='store_true', help="Print only the session-wide JSON summary")
 parser.add_argument('--prune-above', type=int, metavar='N',
                     help="Keeps N characters in text previews (default 30, or 100 with --per-turn)")
 
@@ -26,21 +27,24 @@ if args.prune_above is not None and args.prune_above < 0:
     parser.error("--prune-above must be non-negative")
 if args.tool is None:
     args.tool = "opencode" if args.session_id.startswith("ses_") else ("codex-vscode" if args.per_turn else "kiro-cli")
-if not args.per_turn and not args.json_summary:
+if not args.per_turn and not (args.json_summary or args.json_briefing):
     print(args.session_id, args.tool)
 
 parser_class = parsers[args.tool]
 session_file = args.session_id if args.session_id.endswith(".jsonl") else None
 try:
     events = parser_class(args.session_id, full_session_path=session_file).parse(
-        include_prompts=args.per_turn or args.json_summary, preview_size=args.prune_above
+        include_prompts=args.per_turn or args.json_summary or args.json_briefing, preview_size=args.prune_above
     )
 except (OSError, ValueError, sqlite3.Error) as exc:
     parser.error(str(exc))
 summarizer = Summarizer()
 
-if args.json_summary:
-    print(json.dumps(summarizer.json_summary(events), ensure_ascii=False))
+if args.json_summary or args.json_briefing:
+    result = summarizer.json_summary(events)
+    if args.json_briefing:
+        result.pop("turns")
+    print(json.dumps(result, ensure_ascii=False))
 elif args.per_turn:
     for line in summarizer.summarize_turns(events, verbose=args.verbose, summary=args.show_summary):
         print(line)
@@ -53,6 +57,6 @@ elif args.verbose:
         for command in commands:
             print(f"$ {command}")
 
-if args.show_summary and not args.json_summary:
+if args.show_summary and not (args.json_summary or args.json_briefing):
     print("===== SUMMARY =====")
     print(summarizer.summarize_events(events=events))

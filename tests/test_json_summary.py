@@ -85,3 +85,11 @@ def test_cli_json_only_for_each_tool(tmp_path, tool):
     assert set(result) == {"summary", "turns"}
     assert result["summary"]["turns"] == len(result["turns"]) == 1
     assert process.stderr == ""
+
+    briefing = subprocess.run(
+        [sys.executable, str(ROOT / "llm_usg_stats.py"), session, "-t", tool,
+         "--json-briefing", "--json-summary", "--verbose", "--per-turn", "--show-summary"],
+        capture_output=True, text=True, env=env, check=True,
+    )
+    assert json.loads(briefing.stdout) == {"summary": result["summary"]}
+    assert briefing.stderr == ""
