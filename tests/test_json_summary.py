@@ -48,6 +48,7 @@ def test_structured_summary_and_unresolved_permissions():
     assert second["contextIncrease"] is None
     assert second["tokenUsageIncrease"] is None
     assert second["timeElapsedMs"] is None
+    assert second["input_prompt"] is None
 
 
 def test_token_totals_use_cumulative_snapshots_not_credits():
@@ -66,9 +67,21 @@ def test_token_totals_use_cumulative_snapshots_not_credits():
     assert Summarizer().json_summary([{"type": "usage_summary", "credits": 3}])["summary"]["usageTokens"] is None
 
 
+def test_input_prompt_prefers_explicit_prompt_over_user_message():
+    events = [
+        {"type": "turn_start"}, {"type": "user", "content": "fallback"},
+        {"type": "input_prompt", "content": "exact\nprompt"},
+        {"type": "turn_start"}, {"type": "user", "content": ""},
+    ]
+    assert [turn["input_prompt"] for turn in Summarizer().json_summary(events)["turns"]] == [
+        "exact\nprompt", "",
+    ]
+
+
 @pytest.mark.parametrize("tool", ["kiro-cli", "codex-vscode", "opencode"])
 def test_cli_json_only_for_each_tool(tmp_path, tool):
     env = os.environ.copy()
+    prompt = "Full prompt with unicode: żółć\n" + "long " * 40
     if tool == "opencode":
         db_path = tmp_path / "opencode" / "opencode.db"
         db_path.parent.mkdir()
@@ -78,30 +91,34 @@ def test_cli_json_only_for_each_tool(tmp_path, tool):
                 CREATE TABLE session_message(id, session_id, type, data, time_created, seq);
                 CREATE TABLE session_part(message_id, session_id, type, data, time_created, time_updated, call_id, ordinal);
                 INSERT INTO session_v2 VALUES ('ses_test', '/work');
-                INSERT INTO session_message VALUES ('m1', 'ses_test', 'user', '{}', 1000, 0);
                 INSERT INTO session_message VALUES ('m2', 'ses_test', 'idle', '{"outcome":"succeeded"}', 2000, 1);
             """)
+            db.execute("INSERT INTO session_message VALUES ('m1', 'ses_test', 'user', ?, 1000, 0)",
+                       (json.dumps({"text": prompt}),))
         env["XDG_DATA_HOME"] = str(tmp_path)
         session = "ses_test"
     else:
         path = tmp_path / "session.jsonl"
         if tool == "kiro-cli":
-            records = [{"payload": {"type": "turn_start"}}, {"payload": {"type": "turn_end"}}]
+            records = [{"payload": {"type": "turn_start"}}, {"payload": {"type": "user", "content": prompt}},
+                       {"payload": {"type": "turn_end"}}]
         else:
             records = [
                 {"type": "event_msg", "payload": {"type": "task_started"}},
+                {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}},
                 {"type": "event_msg", "payload": {"type": "task_complete", "duration_ms": 10}},
             ]
         path.write_text("\n".join(json.dumps(record) for record in records))
         session = str(path)
     process = subprocess.run(
         [sys.executable, str(ROOT / "llm_usg_stats.py"), session, "-t", tool,
-         "--json-summary", "--verbose", "--per-turn", "--show-summary"],
+         "--json-summary", "--verbose", "--per-turn", "--show-summary", "--prune-above", "4"],
         capture_output=True, text=True, env=env, check=True,
     )
     result = json.loads(process.stdout)
     assert set(result) == {"summary", "turns"}
     assert result["summary"]["turns"] == len(result["turns"]) == 1
+    assert result["turns"][0]["input_prompt"] == prompt
     assert process.stderr == ""
 
     briefing = subprocess.run(

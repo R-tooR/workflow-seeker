@@ -108,6 +108,18 @@ class OpenCodeParser(Parser):
         markers = [(start, call)]
         finished = state["status"] in ("completed", "error")
         end = time.get("completed") or updated
+        if state["status"] == "completed" and name in ("patch", "edit", "write"):
+            metadata = state.get("metadata") or {}
+            files = metadata.get("files") if isinstance(metadata, dict) else None
+            paths = [item["file"] for item in files or []
+                     if isinstance(item, dict) and isinstance(item.get("file"), str) and item["file"]]
+            if not paths and name in ("edit", "write"):
+                path = args.get("path") or args.get("filePath")
+                if isinstance(path, str) and path:
+                    paths = [path]
+            if paths:
+                markers.append((end, {"type": "file_change", "paths": list(dict.fromkeys(paths)),
+                                      "callId": call_id}))
         if name == "question":
             answers = state.get("metadata", {}).get("answers") or []
             for index, question in enumerate(args.get("questions") or []):

@@ -10,6 +10,8 @@ document to stdout. Errors go to stderr. Use `--json-summary` to include per-tur
 to explicitly select the default format.
 
 The full summary contains session-wide `summary` and per-turn `turns` entries.
+Each turn's `input_prompt` contains the full recorded prompt, or `null` if absent;
+`--prune-above` does not truncate it.
 If both JSON flags are supplied, the briefing form takes precedence.
 The text output selected by `--show-summary`, `--verbose`, or `--per-turn` is
 deprecated and emits a warning on stderr. Explicit JSON flags take precedence

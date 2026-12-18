@@ -187,8 +187,12 @@ class Summarizer:
                             and e["totals"].get("total_tokens") is not None]
             token_before = turn["tokensBefore"]
             token_increase = token_totals[-1] - token_before if token_totals and token_before is not None else None
+            prompt = next((e.get("content") for e in group if e["type"] == "input_prompt"), None)
+            if prompt is None:
+                prompt = next((e.get("content") for e in group if e["type"] == "user"), None)
             turn_results.append({
-                "model": turn["model"], "contextIncrease": round(change, 2) if change is not None else None,
+                "model": turn["model"], "input_prompt": prompt,
+                "contextIncrease": round(change, 2) if change is not None else None,
                 "timeElapsedMs": duration(group), "tokenUsageIncrease": token_increase,
                 **activity(group), "permissions": permissions(group),
             })
