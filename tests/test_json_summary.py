@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_structured_summary_and_unresolved_permissions():
     events = [
         {"type": "session_metadata", "contextUsagePercent": 10},
+        {"type": "token_usage", "totals": {"total_tokens": 100}},
         {"type": "turn_start"},
         {"type": "turn_context", "model": "model-a"},
         {"type": "tool_call", "commands": ["sed file | wc", "sed other"], "readPath": "file"},
@@ -24,6 +25,7 @@ def test_structured_summary_and_unresolved_permissions():
         {"type": "interaction_resolved", "callId": "a", "outcome": "approved"},
         {"type": "file_change", "paths": ["changed"]},
         {"type": "session_metadata", "contextUsagePercent": 14.33},
+        {"type": "token_usage", "totals": {"total_tokens": 150}},
         {"type": "turn_end", "durationMs": 100, "status": "completed"},
         {"type": "usage_summary", "credits": 1.22, "durationMs": 100},
         {"type": "turn_start"},
@@ -32,20 +34,36 @@ def test_structured_summary_and_unresolved_permissions():
     result = Summarizer().json_summary(events)
     assert result["summary"] == {
         "models": ["model-a"], "turns": 2, "contextUsage": 14.33,
-        "timeElapsedMs": 100, "usage": 1.22,
+        "timeElapsedMs": 100, "usageTokens": 150,
         "shellUsed": {"sed": 2, "wc": 1}, "filesRead": ["file"],
         "filesModified": ["changed"], "permissions": {"requested": 2, "accepted": 1, "rejected": 0},
     }
     first, second = result["turns"]
     assert first["contextIncrease"] == 4.33
-    assert first["usageIncrease"] == 1.22
+    assert first["tokenUsageIncrease"] == 50
     assert first["permissions"]["exactPermissions"] == [
         {"command": "ls", "decision": "accept"}, {"command": "pwd", "decision": None},
     ]
     assert second["model"] == "model-a"
     assert second["contextIncrease"] is None
-    assert second["usageIncrease"] is None
+    assert second["tokenUsageIncrease"] is None
     assert second["timeElapsedMs"] is None
+
+
+def test_token_totals_use_cumulative_snapshots_not_credits():
+    events = [
+        {"type": "turn_start"},
+        {"type": "token_usage", "totals": {"total_tokens": 25}},
+        {"type": "token_usage", "totals": {"total_tokens": 25}},
+        {"type": "turn_end", "status": "completed"},
+        {"type": "turn_start"},
+        {"type": "token_usage", "totals": {"total_tokens": 40}},
+        {"type": "usage_summary", "credits": 3},
+    ]
+    result = Summarizer().json_summary(events)
+    assert result["summary"]["usageTokens"] == 40
+    assert [turn["tokenUsageIncrease"] for turn in result["turns"]] == [25, 15]
+    assert Summarizer().json_summary([{"type": "usage_summary", "credits": 3}])["summary"]["usageTokens"] is None
 
 
 @pytest.mark.parametrize("tool", ["kiro-cli", "codex-vscode", "opencode"])
@@ -93,3 +111,17 @@ def test_cli_json_only_for_each_tool(tmp_path, tool):
     )
     assert json.loads(briefing.stdout) == {"summary": result["summary"]}
     assert briefing.stderr == ""
+
+    default = subprocess.run(
+        [sys.executable, str(ROOT / "llm_usg_stats.py"), session, "-t", tool],
+        capture_output=True, text=True, env=env, check=True,
+    )
+    assert json.loads(default.stdout) == {"summary": result["summary"]}
+    assert default.stderr == ""
+
+    text = subprocess.run(
+        [sys.executable, str(ROOT / "llm_usg_stats.py"), session, "-t", tool, "--show-summary"],
+        capture_output=True, text=True, env=env, check=True,
+    )
+    assert "===== SUMMARY =====" in text.stdout
+    assert "deprecated" in text.stderr

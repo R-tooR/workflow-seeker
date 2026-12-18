@@ -115,15 +115,17 @@ def compact_turn_event(event):
 
 class Summarizer:
     def json_summary(self, events):
-        """Build a structured summary without substituting tokens for billed usage."""
+        """Build a structured summary from recorded usage and activity markers."""
         requests = permission_requests(events)
         turns = []
         current = None
         previous_context = None
         current_model = None
+        previous_tokens = 0
         for event in events:
             if event["type"] == "turn_start":
-                current = {"events": [], "contextBefore": previous_context, "model": current_model}
+                current = {"events": [], "contextBefore": previous_context, "model": current_model,
+                           "tokensBefore": previous_tokens}
                 turns.append(current)
             if event["type"] == "turn_context" and event.get("model"):
                 current_model = event["model"]
@@ -133,6 +135,8 @@ class Summarizer:
                 current["events"].append(event)
             if event.get("contextUsagePercent") is not None:
                 previous_context = event["contextUsagePercent"]
+            if event["type"] == "token_usage" and event.get("totals"):
+                previous_tokens = event["totals"].get("total_tokens")
 
         def permissions(group):
             ids = {id(event) for event in group}
@@ -165,10 +169,6 @@ class Summarizer:
                 "filesRead": reads, "filesModified": writes,
             }
 
-        def credits(group):
-            values = [event["credits"] for event in group if event.get("credits") is not None]
-            return sum(values) if values else None
-
         def duration(group):
             ends = [event["durationMs"] for event in group
                     if event["type"] == "turn_end" and event.get("durationMs") is not None]
@@ -182,15 +182,22 @@ class Summarizer:
             contexts = [e["contextUsagePercent"] for e in group if e.get("contextUsagePercent") is not None]
             before = turn["contextBefore"]
             change = contexts[-1] - before if contexts and before is not None else None
+            token_totals = [e["totals"]["total_tokens"] for e in group
+                            if e["type"] == "token_usage" and e.get("totals")
+                            and e["totals"].get("total_tokens") is not None]
+            token_before = turn["tokensBefore"]
+            token_increase = token_totals[-1] - token_before if token_totals and token_before is not None else None
             turn_results.append({
                 "model": turn["model"], "contextIncrease": round(change, 2) if change is not None else None,
-                "timeElapsedMs": duration(group), "usageIncrease": credits(group),
+                "timeElapsedMs": duration(group), "tokenUsageIncrease": token_increase,
                 **activity(group), "permissions": permissions(group),
             })
 
         models = list(dict.fromkeys(e["model"] for e in events
                                     if e["type"] == "turn_context" and e.get("model")))
         contexts = [e["contextUsagePercent"] for e in events if e.get("contextUsagePercent") is not None]
+        token_history = self.token_usage_history(events)
+        total_tokens = token_history[-1]["totals"].get("total_tokens") if token_history else None
         durations = [turn["timeElapsedMs"] for turn in turn_results if turn["timeElapsedMs"] is not None]
         summary_permissions = permissions(events)
         summary_permissions.pop("exactPermissions")
@@ -199,7 +206,7 @@ class Summarizer:
                 "models": models, "turns": len(turns),
                 "contextUsage": contexts[-1] if contexts else None,
                 "timeElapsedMs": sum(durations) if durations else duration(events),
-                "usage": credits(events), **activity(events), "permissions": summary_permissions,
+                "usageTokens": total_tokens, **activity(events), "permissions": summary_permissions,
             },
             "turns": turn_results,
         }
