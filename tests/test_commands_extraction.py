@@ -20,7 +20,8 @@ class TestCommands:
             ("./gradle build", {"./gradle": 1}),
             ("JAVA_HOME=/opt/jdk ./gradle test", {"./gradle": 1}),
             ('./gradlew clean build', {"./gradlew": 1}),
-            ('../../dir/gradlew clean build', {"../../dir/gradlew": 1})
+            ('../../dir/gradlew clean build', {"../../dir/gradlew": 1}),
+            ('python3 - <<\'PY\'\nimport sqlite3,pathlib,os,json\nc=sqlite3.connect(\'file:\'+str(pathlib.Path.home()/\'.local/share/opencode/opencode.db\')+\'?mode=ro\',uri=True); b=sqlite3.connect(\':memory:\');c.backup(b); sid=os.environ[\'OPENCODE_SESSION_ID\']; rows=b.execute(\'select seq,type,data from event where aggregate_id=? order by seq\',(sid,)).fetchall(); print(len(rows));\nfor n,t,s in rows:\n if (\'Permission demo\' in s or \'Yes, commit\' in s or \'form\' in t or \'permission\' in t) and \'reasoning\' not in t and n<1000: print(n,t,s[:350] if \'tool\' in t and (\'\"question\"\' in s or \'User has answered\' in s) else list(json.loads(s)))\nPY', {"python3": 1})
         ],
     )
     def test_extract_commands(self, line, expected):

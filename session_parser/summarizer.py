@@ -5,13 +5,17 @@ from collections import Counter
 from session_parser.parser import extract_commands
 
 
-def format_command_counts(commands):
+def command_counts(commands):
     counts = Counter()
     for command in commands:
         counts.update(
             {name: count for name, count in extract_commands(command).items() if count is not True}
         )
-    return ", ".join(f"{name}: {count}" for name, count in counts.items()) or "none"
+    return dict(counts)
+
+
+def format_command_counts(commands):
+    return ", ".join(f"{name}: {count}" for name, count in command_counts(commands).items()) or "none"
 
 
 def verbose_event(event):
@@ -38,7 +42,7 @@ def _decision(value):
         return "rejected"
 
 
-def permission_summary(events):
+def permission_requests(events):
     requests = []
     pending = {}
     for event in events:
@@ -55,7 +59,8 @@ def permission_summary(events):
             description = (f"{event.get('question') or 'N/A'}\n"
                            f"    Input: {raw_input if raw_input is not None else 'N/A'}\n"
                            f"    Command: {event.get('command') or 'N/A'}")
-            request = {"description": description, "decision": None}
+            request = {"description": description, "decision": None, "command": event.get("command"),
+                       "event": event}
             pending.setdefault(key, []).append(request)
             if str(event.get("interactionType")).lower() in ("permission", "approval"):
                 requests.append(request)
@@ -65,6 +70,11 @@ def permission_summary(events):
                 request = matches.pop()
                 request["decision"] = _decision(event.get("outcome")) or _decision(event.get("selectedOption"))
 
+    return requests
+
+
+def permission_summary(events):
+    requests = permission_requests(events)
     yield f"Permission requests: {len(requests)}"
     unknown = [r for r in requests if r["decision"] is None]
     for decision in ("accepted", "rejected"):
@@ -104,6 +114,96 @@ def compact_turn_event(event):
 
 
 class Summarizer:
+    def json_summary(self, events):
+        """Build a structured summary without substituting tokens for billed usage."""
+        requests = permission_requests(events)
+        turns = []
+        current = None
+        previous_context = None
+        current_model = None
+        for event in events:
+            if event["type"] == "turn_start":
+                current = {"events": [], "contextBefore": previous_context, "model": current_model}
+                turns.append(current)
+            if event["type"] == "turn_context" and event.get("model"):
+                current_model = event["model"]
+                if current is not None:
+                    current["model"] = current_model
+            if current is not None:
+                current["events"].append(event)
+            if event.get("contextUsagePercent") is not None:
+                previous_context = event["contextUsagePercent"]
+
+        def permissions(group):
+            ids = {id(event) for event in group}
+            selected = [request for request in requests if id(request["event"]) in ids]
+            return {
+                "requested": len(selected),
+                "accepted": sum(r["decision"] == "accepted" for r in selected),
+                "rejected": sum(r["decision"] == "rejected" for r in selected),
+                "exactPermissions": [
+                    {"command": r["command"], "decision":
+                     {"accepted": "accept", "rejected": "reject"}.get(r["decision"])}
+                    for r in selected
+                ],
+            }
+
+        def activity(group):
+            reads = []
+            writes = []
+            for event in group:
+                if event.get("readPath") and event["readPath"] not in reads:
+                    reads.append(event["readPath"])
+                paths = list(event.get("paths", ())) if event["type"] == "file_change" else []
+                if event.get("writePath"):
+                    paths.append(event["writePath"])
+                for path in paths:
+                    if path not in writes:
+                        writes.append(path)
+            return {
+                "shellUsed": command_counts(self.shell_commands(group)),
+                "filesRead": reads, "filesModified": writes,
+            }
+
+        def credits(group):
+            values = [event["credits"] for event in group if event.get("credits") is not None]
+            return sum(values) if values else None
+
+        def duration(group):
+            ends = [event["durationMs"] for event in group
+                    if event["type"] == "turn_end" and event.get("durationMs") is not None]
+            usages = [event["durationMs"] for event in group
+                      if event["type"] == "usage_summary" and event.get("durationMs") is not None]
+            return sum(ends or usages) if ends or usages else None
+
+        turn_results = []
+        for turn in turns:
+            group = turn["events"]
+            contexts = [e["contextUsagePercent"] for e in group if e.get("contextUsagePercent") is not None]
+            before = turn["contextBefore"]
+            change = contexts[-1] - before if contexts and before is not None else None
+            turn_results.append({
+                "model": turn["model"], "contextIncrease": round(change, 2) if change is not None else None,
+                "timeElapsedMs": duration(group), "usageIncrease": credits(group),
+                **activity(group), "permissions": permissions(group),
+            })
+
+        models = list(dict.fromkeys(e["model"] for e in events
+                                    if e["type"] == "turn_context" and e.get("model")))
+        contexts = [e["contextUsagePercent"] for e in events if e.get("contextUsagePercent") is not None]
+        durations = [turn["timeElapsedMs"] for turn in turn_results if turn["timeElapsedMs"] is not None]
+        summary_permissions = permissions(events)
+        summary_permissions.pop("exactPermissions")
+        return {
+            "summary": {
+                "models": models, "turns": len(turns),
+                "contextUsage": contexts[-1] if contexts else None,
+                "timeElapsedMs": sum(durations) if durations else duration(events),
+                "usage": credits(events), **activity(events), "permissions": summary_permissions,
+            },
+            "turns": turn_results,
+        }
+
     def _turns(self, events):
         latest = {}
         turn = None
